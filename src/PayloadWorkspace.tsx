@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  Play,
-  Pause,
-  Square,
-  RefreshCw,
-  Download,
-  Database,
-  Activity,
-} from "lucide-react";
-import type { Snapshot, Preferences, SendIntent, Notify } from "./types";
+import { Play, Pause, Square, RefreshCw, Activity } from "lucide-react";
+import type { Snapshot, Preferences, SendIntent } from "./types";
 import { field, number, commands, time } from "./format";
-import { useRos, unpack, object, array, call, native } from "./backend";
+import { useRos } from "./backend";
+import SamplingConfiguration, {
+  type useSamplingConfig,
+} from "./SamplingConfiguration";
 import { Empty, Reading, RequestSummary } from "./ui";
 import { SamplingProgress, PumpDetails, pidMode } from "./SamplingStatus";
 import "./SamplingStatus.css";
@@ -71,6 +66,7 @@ function SignalPlot({
   width: number;
   height: number;
 }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const end = data[data.length - 1].t,
     start = end - 120000;
   const visible = data.filter((p) => p.t >= start);
@@ -79,49 +75,113 @@ function SignalPlot({
   const padding = Math.max((max - min) * 0.15, 0.005),
     low = min - padding,
     high = max + padding;
+  const plotLeft = 56,
+    plotRight = width - 16,
+    plotTop = 24,
+    plotBottom = height - 42;
+  const plotW = Math.max(1, plotRight - plotLeft);
+  const plotH = Math.max(1, plotBottom - plotTop);
   let previous = -Infinity;
-  const path = visible
-    .map((p) => {
-      const x = 54 + ((p.t - start) / 120000) * (width - 70);
-      const y = height - 40 - ((p.value - low) / (high - low)) * (height - 70);
-      const command = p.t - previous > 3000 ? "M" : "L";
-      previous = p.t;
-      return `${command}${x.toFixed(2)},${y.toFixed(2)}`;
-    })
+  const coords = visible.map((p) => {
+    const x = plotLeft + ((p.t - start) / 120000) * plotW;
+    const y = plotBottom - ((p.value - low) / (high - low)) * plotH;
+    const command = p.t - previous > 3000 ? "M" : "L";
+    previous = p.t;
+    return { x, y, command, point: p };
+  });
+  const path = coords
+    .map((c) => `${c.command}${c.x.toFixed(2)},${c.y.toFixed(2)}`)
     .join(" ");
+  const last = coords[coords.length - 1];
+  const hovered =
+    hoverIdx !== null && hoverIdx < coords.length ? coords[hoverIdx] : null;
+  function handleMove(event: React.MouseEvent<SVGSVGElement>) {
+    if (!coords.length) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const mx = ((event.clientX - rect.left) / Math.max(1, rect.width)) * width;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const dist = Math.abs(coords[i].x - mx);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    setHoverIdx(bestDist <= 28 ? best : null);
+  }
   return (
     <svg
       className="signal-chart"
       viewBox={`0 0 ${width} ${height}`}
       role="img"
       aria-label={`${label}实时曲线，最近 120 秒，共 ${visible.length} 个观测点`}
+      onMouseMove={handleMove}
+      onMouseLeave={() => setHoverIdx(null)}
     >
       <title>
         {label} / {unit}，地面站接收时间
       </title>
-      {[0, 0.5, 1].map((y) => (
-        <g key={y}>
+      {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+        const yPos = plotTop + ratio * plotH;
+        return (
+          <g key={ratio}>
+            <line
+              x1={plotLeft}
+              x2={plotRight}
+              y1={yPos}
+              y2={yPos}
+              className={`chart-grid ${ratio > 0 && ratio < 1 ? "chart-grid-dashed" : ""}`}
+            />
+            <text x={plotLeft - 8} y={yPos + 4} textAnchor="end">
+              {(high - ratio * (high - low)).toFixed(3)}
+            </text>
+          </g>
+        );
+      })}
+      <path d={path} className="chart-line" />
+      {last && (
+        <circle
+          cx={last.x}
+          cy={last.y}
+          r="3.5"
+          className="chart-live-dot"
+        />
+      )}
+      {hovered && (
+        <g className="chart-hover">
           <line
-            x1="54"
-            x2={width - 16}
-            y1={30 + y * (height - 70)}
-            y2={30 + y * (height - 70)}
-            className="chart-grid"
+            x1={hovered.x}
+            x2={hovered.x}
+            y1={plotTop}
+            y2={plotBottom}
+            className="chart-crosshair"
           />
-          <text x="46" y={34 + y * (height - 70)} textAnchor="end">
-            {(high - y * (high - low)).toFixed(3)}
+          <circle cx={hovered.x} cy={hovered.y} r="4.5" className="chart-live-dot" />
+          <text
+            x={hovered.x > plotLeft + plotW * 0.65 ? hovered.x - 10 : hovered.x + 10}
+            y={Math.max(plotTop + 14, hovered.y - 8)}
+            textAnchor={hovered.x > plotLeft + plotW * 0.65 ? "end" : "start"}
+            className="chart-tooltip-text"
+          >
+            {hovered.point.value.toFixed(4)} {unit} ({((hovered.point.t - end) / 1000).toFixed(1)} s)
           </text>
         </g>
-      ))}
-      <path d={path} className="chart-line" />
-      <text x="54" y={height - 12}>
+      )}
+      <text x={plotLeft} y={height - 20}>
         −120 s
       </text>
-      <text x={(54 + width - 16) / 2} y={height - 12} textAnchor="middle">
+      <text x={(plotLeft + plotRight) / 2} y={height - 20} textAnchor="middle">
         −60 s
       </text>
-      <text x={width - 16} y={height - 12} textAnchor="end">
+      <text x={plotRight} y={height - 20} textAnchor="end">
         最新接收
+      </text>
+      <text x={plotLeft} y={height - 4} className="chart-meta-text">
+        最低 {min.toFixed(4)} · 最高 {max.toFixed(4)} {unit}
+      </text>
+      <text x={plotRight} y={height - 4} textAnchor="end" className="chart-meta-text">
+        {visible.length} 点
       </text>
     </svg>
   );
@@ -146,11 +206,29 @@ export function PayloadControls({
         [31010, 31012, 31013, 31011],
         [31015, 31016, 31014],
       ];
+  const stat = s.payload_online ? field(s, "USV_STAT") : null;
+  const spectroActive = s.payload_online && field(s, "USV_VLD") === 1;
+  const groupTitles = [
+    { name: "1. 分光采集", active: spectroActive, badge: "采集中" },
+    {
+      name: "2. 点采样",
+      active: stat !== null && [1, 2, 8].includes(stat),
+      badge: stat === 11 ? "已暂停" : "运行中",
+    },
+    { name: "3. 走航与校准", active: stat === 14 || stat === 4, badge: "运行中" },
+  ];
   return (
     <div className="payload-controls">
       {groups.map((group, i) => (
         <div className="control-group" key={i}>
-          {!compact && <h3>{["分光采集", "点采样", "走航与校准"][i]}</h3>}
+          {!compact && (
+            <div className="control-group-head">
+              <h3>{groupTitles[i].name}</h3>
+              {groupTitles[i].active && (
+                <span className="control-live-badge">{groupTitles[i].badge}</span>
+              )}
+            </div>
+          )}
           <div className="button-row wrap">
             {group.map((c) => {
               const action = s.actions.find((a) => a.command === c);
@@ -196,176 +274,18 @@ export function PayloadControls({
   );
 }
 
-function DataCenter({
-  preferences,
-  notify,
-}: {
-  preferences: Preferences;
-  notify: Notify;
-}) {
-  const [mission, setMission] = useState("");
-  const [busy, setBusy] = useState(false);
-  const missions = useRos(preferences.rosUrl, "/api/data/missions", true, 5000);
-  const detail = useRos(
-    preferences.rosUrl,
-    mission
-      ? `/api/data/mission/${encodeURIComponent(mission)}?view=data-center`
-      : "",
-    !!mission,
-    3000,
-  );
-  const samples = useRos(
-    preferences.rosUrl,
-    mission ? `/api/data/mission/${encodeURIComponent(mission)}/samples` : "",
-    !!mission,
-    3000,
-  );
-  const missionData = unpack(missions.data);
-  const list = array(object(missionData).missions ?? missionData);
-  const sampleData = unpack(samples.data),
-    sampleList = array(object(sampleData).samples ?? sampleData);
-  async function download(suffix: string) {
-    if (!mission) return;
-    setBusy(true);
-    try {
-      const path = await call<string>("ros_download", {
-        baseUrl: preferences.rosUrl,
-        path: `/api/data/mission/${encodeURIComponent(mission)}/${suffix}`,
-      });
-      notify(`数据已保存：${path}`);
-    } catch (e) {
-      notify(String(e), true);
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <section className="data-center">
-      <div className="section-heading">
-        <h2>
-          <Database size={18} />
-          采样数据中心
-        </h2>
-        <button
-          className="text-button"
-          onClick={missions.refresh}
-          disabled={missions.loading}
-        >
-          <RefreshCw size={15} />
-          刷新
-        </button>
-      </div>
-      <div className="data-toolbar">
-        <label>
-          任务记录
-          <select value={mission} onChange={(e) => setMission(e.target.value)}>
-            <option value="">选择 ROS 已归档任务</option>
-            {list.map((m, i) => {
-              const item = object(m),
-                id = String(item.mission_id ?? item.id ?? "");
-              return (
-                id && (
-                  <option key={id || i} value={id}>
-                    {String(item.name ?? item.title ?? id)}
-                  </option>
-                )
-              );
-            })}
-          </select>
-        </label>
-        <button
-          disabled={!mission || busy}
-          onClick={() => void download("archive")}
-        >
-          <Download size={15} />
-          ZIP 原始归档
-        </button>
-        <button
-          disabled={!mission || busy}
-          onClick={() => void download("raw.csv")}
-        >
-          <Download size={15} />
-          原始 CSV
-        </button>
-        <button
-          disabled={!mission || busy}
-          onClick={() => void download("csv")}
-        >
-          结果 CSV
-        </button>
-      </div>
-      {missions.error && <p className="inline-error">{missions.error}</p>}
-      {!native && <p className="muted">在桌面应用中连接 ROS 后可查看归档。</p>}
-      {native && !missions.error && !list.length && (
-        <p className="muted">
-          {missions.loading ? "正在读取任务记录" : "ROS 尚无已归档任务"}
-        </p>
-      )}
-      {!!mission && (
-        <>
-          {(samples.error || detail.error) && (
-            <p className="inline-error">{samples.error || detail.error}</p>
-          )}
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>采样记录</th>
-                  <th>来源</th>
-                  <th>结果</th>
-                  <th>开始时间</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sampleList.map((raw, index) => {
-                  const item = object(raw);
-                  return (
-                    <tr key={String(item.sample_id ?? index)}>
-                      <td className="identity-cell">
-                        {String(item.sample_id ?? item.id ?? index + 1)}
-                      </td>
-                      <td>{String(item.source ?? "未记录")}</td>
-                      <td>{String(item.outcome ?? item.status ?? "未记录")}</td>
-                      <td>
-                        {String(
-                          item.start_time ??
-                            item.timestamp ??
-                            item.started_at ??
-                            "未记录",
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <details>
-            <summary>任务与记录详情</summary>
-            <pre>{JSON.stringify(unpack(detail.data), null, 2)}</pre>
-          </details>
-        </>
-      )}
-      <p className="caption">
-        来源：{preferences.rosUrl}。QGC、飞控和本地启动的采样均读取 ROS
-        的原始归档。
-      </p>
-    </section>
-  );
-}
-
 export default function PayloadWorkspace({
   s,
   preferences,
   send,
-  notify,
+  samplingConfig,
   series,
   onRequest,
 }: {
   s: Snapshot;
   preferences: Preferences;
   send: SendIntent;
-  notify: Notify;
+  samplingConfig: ReturnType<typeof useSamplingConfig>;
   series: { voltage: SignalPoint[]; absorbance: SignalPoint[] };
   onRequest: (id: string) => void;
 }) {
@@ -417,24 +337,50 @@ export default function PayloadWorkspace({
                 </strong>
               </div>
             </div>
-            <div className="section-heading">
+            <div className="section-heading signal-toolbar">
               <h2>
                 <Activity size={17} />
                 实时信号
               </h2>
-              <div className="segmented">
-                <button
-                  className={signal === "voltage" ? "active" : ""}
-                  onClick={() => setSignal("voltage")}
-                >
-                  电压
-                </button>
-                <button
-                  className={signal === "absorbance" ? "active" : ""}
-                  onClick={() => setSignal("absorbance")}
-                >
-                  吸光度
-                </button>
+              <div className="signal-toolbar-right">
+                <div className="quick-jump-pills" aria-label="快捷跳转">
+                  <button
+                    type="button"
+                    className="jump-pill"
+                    onClick={() =>
+                      document
+                        .getElementById("sampling-pumps")
+                        ?.scrollIntoView({ behavior: "smooth" })
+                    }
+                  >
+                    泵组反馈 ↓
+                  </button>
+                  <button
+                    type="button"
+                    className="jump-pill"
+                    onClick={() =>
+                      document
+                        .getElementById("sampling-config")
+                        ?.scrollIntoView({ behavior: "smooth" })
+                    }
+                  >
+                    采样配置 ↓
+                  </button>
+                </div>
+                <div className="segmented">
+                  <button
+                    className={signal === "voltage" ? "active" : ""}
+                    onClick={() => setSignal("voltage")}
+                  >
+                    电压
+                  </button>
+                  <button
+                    className={signal === "absorbance" ? "active" : ""}
+                    onClick={() => setSignal("absorbance")}
+                  >
+                    吸光度
+                  </button>
+                </div>
               </div>
             </div>
             <SignalChart
@@ -452,7 +398,7 @@ export default function PayloadWorkspace({
             </div>
           </aside>
         </div>
-        <section className="pump-section">
+        <section id="sampling-pumps" className="pump-section">
           <div className="section-heading">
             <h2>泵组反馈</h2>
             <span className="caption">相对 Web 保存的校准零点</span>
@@ -486,7 +432,7 @@ export default function PayloadWorkspace({
             manualError={pumps.error}
           />
         </section>
-        <DataCenter preferences={preferences} notify={notify} />
+        <SamplingConfiguration config={samplingConfig} />
         <div className="health-strip">
           <span>
             Jetson <Reading s={s} name="USV_JTMP" unit=" °C" />

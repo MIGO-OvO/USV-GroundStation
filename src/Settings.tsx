@@ -9,6 +9,7 @@ import type {
   Notify,
 } from "./types";
 import { call, useRos, unpack, native, android, object } from "./backend";
+import DataCenter from "./DataCenter";
 import FirmwareDialog from "./FirmwareDialog";
 import RosControls from "./RosControls";
 import RosConfigEditor, { isConfig, useConfigDraft } from "./RosConfigEditor";
@@ -127,7 +128,8 @@ export default function Settings({
       });
       const config = unpack(data);
       if (!isConfig(config)) throw new Error("ROS 返回的配置应为对象。");
-      configDraft.replaceText(JSON.stringify(config, null, 2));
+      const { sampling_sequence: _sequence, ...general } = config;
+      configDraft.replaceText(JSON.stringify(general, null, 2));
       setConfigLoaded(true);
       notify("已读取 ROS 当前配置");
     } catch (e) {
@@ -137,8 +139,9 @@ export default function Settings({
     }
   }
   async function saveConfig() {
-    const body = configDraft.validated();
-    if (!body) return;
+    const edited = configDraft.validated();
+    if (!edited) return;
+    const { sampling_sequence: _sequence, ...body } = edited;
     setBusy(true);
     try {
       await call("ros_post", {
@@ -157,6 +160,10 @@ export default function Settings({
   const styles = object(unpack(mapConfig.data)).styles;
   const offsets = object(unpack(calibration.data));
   const configuredAxes = object(calibration.data).configured_axes;
+  const statsObj = mapStats && typeof mapStats === "object" ? object(mapStats) : null;
+  function jumpTo(id: string) {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   return (
     <section className="workspace settings">
       <header className="workspace-heading">
@@ -164,18 +171,45 @@ export default function Settings({
           <h1>连接与设置</h1>
           <p>独立 MAVLink 连接 · ROS 数据服务 · 本机离线地图</p>
         </div>
+        <div className="quick-jump-pills" aria-label="设置分区跳转">
+          <button type="button" className="jump-pill" onClick={() => jumpTo("settings-flight")}>
+            飞控连接
+          </button>
+          <button type="button" className="jump-pill" onClick={() => jumpTo("settings-ros")}>
+            ROS 与参数
+          </button>
+          <button type="button" className="jump-pill jump-pill-warn" onClick={() => jumpTo("settings-manual")}>
+            手动泵控
+          </button>
+          <button type="button" className="jump-pill" onClick={() => jumpTo("settings-map")}>
+            地图与外观
+          </button>
+          <button type="button" className="jump-pill" onClick={() => jumpTo("settings-data-center")}>
+            数据中心
+          </button>
+        </div>
       </header>
       <div className="settings-scroll">
         <section
+          id="settings-flight"
           className="connection-settings"
           onChangeCapture={() => {
             hydrated.current = true;
           }}
         >
-          <h2>
-            <Cable size={19} />
-            飞控连接
-          </h2>
+          <div className="section-heading">
+            <h2>
+              <Cable size={19} />
+              飞控连接
+            </h2>
+            <span className={`state ${s.link === "connected" ? "succeeded" : ""}`}>
+              {s.link === "connected"
+                ? `已连接 · sysid ${s.telemetry.system_id}`
+                : s.link === "connecting"
+                  ? "连接中"
+                  : "未连接"}
+            </span>
+          </div>
           <div className="segmented transport-switch">
             {(["udp", "tcp", "serial"] as const)
               .filter((k) => k !== "serial" || !android)
@@ -347,7 +381,7 @@ export default function Settings({
             在匹配飞控心跳后固定对端。重新连接只同步状态。
           </p>
         </section>
-        <div className="settings-ros">
+        <div id="settings-ros" className="settings-ros">
           <section>
             <h2>
               <Server size={19} />
@@ -393,9 +427,9 @@ export default function Settings({
             </div>
           </section>
           {configLoaded && (
-            <section aria-labelledby="ros-sampling-config">
+            <section aria-labelledby="ros-general-config">
               <div className="section-heading">
-                <h2 id="ros-sampling-config">ROS 采样配置</h2>
+                <h2 id="ros-general-config">ROS 配置</h2>
                 <button
                   className="primary"
                   disabled={busy || !configDraft.data}
@@ -445,7 +479,7 @@ export default function Settings({
           )}
           <RosControls s={s} baseUrl={preferences.rosUrl} notify={notify} />
         </div>
-        <section>
+        <section id="settings-map">
           <h2>
             <Map size={19} />
             地图与离线缓存
@@ -529,9 +563,32 @@ export default function Settings({
               检查本机缓存
             </button>
           </div>
-          {mapStats !== null && (
-            <p className="caption">本机瓦片：{JSON.stringify(mapStats)}</p>
-          )}
+          {mapStats !== null &&
+            (statsObj &&
+            ("tiles" in statsObj ||
+              "count" in statsObj ||
+              "bytes" in statsObj) ? (
+              <div className="map-stats-summary">
+                {"tiles" in statsObj && (
+                  <span>
+                    已缓存瓦片 <strong>{String(statsObj.tiles)}</strong>
+                  </span>
+                )}
+                {"count" in statsObj && (
+                  <span>
+                    已缓存瓦片 <strong>{String(statsObj.count)}</strong>
+                  </span>
+                )}
+                {"bytes" in statsObj && typeof statsObj.bytes === "number" && (
+                  <span>
+                    占用空间{" "}
+                    <strong>{(statsObj.bytes / (1024 * 1024)).toFixed(1)} MB</strong>
+                  </span>
+                )}
+              </div>
+            ) : (
+              <p className="caption">本机瓦片：{JSON.stringify(mapStats)}</p>
+            ))}
           <p className="caption">
             默认使用 Windows
             本机定位，后台缓存附近地图；浏览区域自动保存到本机。 Google
@@ -575,6 +632,7 @@ export default function Settings({
             </div>
           </dl>
         </section>
+        <DataCenter preferences={preferences} notify={notify} />
       </div>
       {firmwareOpen && (
         <FirmwareDialog

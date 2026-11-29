@@ -431,194 +431,203 @@ export default function RosControls({
           </button>
         </div>
       )}
-      <h3>四轴手动泵控</h3>
-      <p className="caption" role="status">
-        {manualLabel}
-        {manualMessage && ` · ${manualMessage}`}
-      </p>
-      <div className="inline-form">
-        <button
-          disabled={
-            !ready ||
-            busy ||
-            manualActivity === "stop" ||
-            protectedOutputs ||
-            manual?.enabled === true
-          }
-          onClick={() =>
-            setConfirm({
-              label: "开启手动模式",
-              path: "/api/manual/mode",
-              body: { enabled: true },
-            })
-          }
-        >
-          开启手动模式
-        </button>
-        <button
-          disabled={
-            !ready ||
-            busy ||
-            manualActivity === "stop" ||
-            manual?.enabled === false
-          }
-          onClick={() => run("POST", "/api/manual/mode", { enabled: false })}
-        >
-          退出手动模式
-        </button>
-        <button
-          disabled={!ready || busy || manualActivity !== null}
-          onClick={() => run("GET", "/api/manual/status")}
-        >
-          刷新手动状态
-        </button>
-      </div>
-      <div className="inline-form">
-        <label>
-          泵轴
-          <select value={axis} onChange={(e) => setAxis(e.target.value)}>
-            {["X", "Y", "Z", "A"].map((x) => (
-              <option key={x}>{x}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          泵方向
-          <select
-            value={direction}
-            onChange={(e) => setDirection(e.target.value)}
+      <div id="settings-manual" className="manual-engineering-panel">
+        <div className="manual-engineering-head">
+          <h3>四轴手动泵控</h3>
+          <span
+            className={`state ${protectedOutputs ? "failed" : manual?.enabled === true ? "unknown" : ""}`}
+            role="status"
           >
-            <option value="F">正转</option>
-            <option value="B">反转</option>
-          </select>
-        </label>
-        <label>
-          转速 RPM
-          <input
-            type="number"
-            min={0.01}
-            max={100}
-            step="any"
-            value={speed}
-            onChange={(e) => setSpeed(Number(e.target.value))}
-          />
-        </label>
-        <label>
-          角度 °
-          <input
-            type="number"
-            min={0.01}
-            max={99999}
-            step="any"
-            value={angle}
-            disabled={continuous}
-            onChange={(e) => setAngle(Number(e.target.value))}
-          />
-        </label>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={continuous}
-            onChange={(e) => setContinuous(e.target.checked)}
-          />
-          连续运行
-        </label>
-        <button
-          disabled={
-            !canMove ||
-            !Number.isFinite(speed) ||
-            speed <= 0 ||
-            speed > 100 ||
-            !Number.isFinite(angle) ||
-            angle < 0 ||
-            angle > 99999 ||
-            (!continuous && angle === 0)
-          }
-          onClick={() =>
-            setConfirm({
-              label: `启动 ${axis} 轴泵`,
-              path: "/api/manual/pump-step",
-              body: {
-                axis,
-                direction,
-                speed_rpm: speed,
-                angle_deg: angle,
-                continuous,
-              },
-            })
-          }
-        >
-          运行泵
-        </button>
-        <button
-          disabled={!ready}
-          onClick={() => run("POST", "/api/manual/stop-all")}
-        >
-          全泵停止
-        </button>
-      </div>
-      <h3>注射泵</h3>
-      <div className="inline-form">
-        <label>
-          注射泵转速
-          <input
-            type="number"
-            min={0}
-            max={100}
-            value={injectionSpeed}
-            onChange={(e) => setInjectionSpeed(Number(e.target.value))}
-          />
-        </label>
-        <button
-          disabled={!ready || busy}
-          onClick={() => run("POST", "/api/injection-pump/status")}
-        >
-          读取注射泵状态
-        </button>
-        <button
-          disabled={
-            !ready ||
-            busy ||
-            protectedOutputs ||
-            !Number.isInteger(injectionSpeed) ||
-            injectionSpeed <= 0 ||
-            injectionSpeed > 100
-          }
-          onClick={() =>
-            setConfirm({
-              label: "启动注射泵",
-              path: "/api/injection-pump/on",
-              body: { speed: injectionSpeed },
-            })
-          }
-        >
-          启动注射泵
-        </button>
-        <button
-          disabled={
-            !ready ||
-            busy ||
-            protectedOutputs ||
-            !Number.isInteger(injectionSpeed) ||
-            injectionSpeed < 0 ||
-            injectionSpeed > 100
-          }
-          onClick={() =>
-            setConfirm({
-              label: "设置注射泵转速",
-              path: "/api/injection-pump/set",
-              body: { speed: injectionSpeed },
-            })
-          }
-        >
-          设置注射泵转速
-        </button>
-        <button
-          disabled={!ready}
-          onClick={() => run("POST", "/api/injection-pump/off")}
-        >
-          停止注射泵
-        </button>
+            {manualLabel}
+            {manualMessage && ` · ${manualMessage}`}
+          </span>
+        </div>
+        <div className="inline-form">
+          <button
+            disabled={
+              !ready ||
+              busy ||
+              manualActivity === "stop" ||
+              protectedOutputs ||
+              manual?.enabled === true
+            }
+            onClick={() =>
+              setConfirm({
+                label: "开启手动模式",
+                path: "/api/manual/mode",
+                body: { enabled: true },
+              })
+            }
+          >
+            开启手动模式
+          </button>
+          <button
+            disabled={
+              !ready ||
+              busy ||
+              manualActivity === "stop" ||
+              manual?.enabled === false
+            }
+            onClick={() => run("POST", "/api/manual/mode", { enabled: false })}
+          >
+            退出手动模式
+          </button>
+          <button
+            disabled={!ready || busy || manualActivity !== null}
+            onClick={() => run("GET", "/api/manual/status")}
+          >
+            刷新手动状态
+          </button>
+        </div>
+        <div className="inline-form">
+          <label>
+            泵轴
+            <select value={axis} onChange={(e) => setAxis(e.target.value)}>
+              {["X", "Y", "Z", "A"].map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            泵方向
+            <select
+              value={direction}
+              onChange={(e) => setDirection(e.target.value)}
+            >
+              <option value="F">正转</option>
+              <option value="B">反转</option>
+            </select>
+          </label>
+          <label>
+            转速 RPM
+            <input
+              type="number"
+              min={0.01}
+              max={100}
+              step="any"
+              value={speed}
+              onChange={(e) => setSpeed(Number(e.target.value))}
+            />
+          </label>
+          <label>
+            角度 °
+            <input
+              type="number"
+              min={0.01}
+              max={99999}
+              step="any"
+              value={angle}
+              disabled={continuous}
+              onChange={(e) => setAngle(Number(e.target.value))}
+            />
+          </label>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={continuous}
+              onChange={(e) => setContinuous(e.target.checked)}
+            />
+            连续运行
+          </label>
+          <button
+            disabled={
+              !canMove ||
+              !Number.isFinite(speed) ||
+              speed <= 0 ||
+              speed > 100 ||
+              !Number.isFinite(angle) ||
+              angle < 0 ||
+              angle > 99999 ||
+              (!continuous && angle === 0)
+            }
+            onClick={() =>
+              setConfirm({
+                label: `启动 ${axis} 轴泵`,
+                path: "/api/manual/pump-step",
+                body: {
+                  axis,
+                  direction,
+                  speed_rpm: speed,
+                  angle_deg: angle,
+                  continuous,
+                },
+              })
+            }
+          >
+            运行泵
+          </button>
+          <button
+            className="danger-outline"
+            disabled={!ready}
+            onClick={() => run("POST", "/api/manual/stop-all")}
+          >
+            全泵停止
+          </button>
+        </div>
+        <h3>注射泵</h3>
+        <div className="inline-form">
+          <label>
+            注射泵转速
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={injectionSpeed}
+              onChange={(e) => setInjectionSpeed(Number(e.target.value))}
+            />
+          </label>
+          <button
+            disabled={!ready || busy}
+            onClick={() => run("POST", "/api/injection-pump/status")}
+          >
+            读取注射泵状态
+          </button>
+          <button
+            disabled={
+              !ready ||
+              busy ||
+              protectedOutputs ||
+              !Number.isInteger(injectionSpeed) ||
+              injectionSpeed <= 0 ||
+              injectionSpeed > 100
+            }
+            onClick={() =>
+              setConfirm({
+                label: "启动注射泵",
+                path: "/api/injection-pump/on",
+                body: { speed: injectionSpeed },
+              })
+            }
+          >
+            启动注射泵
+          </button>
+          <button
+            disabled={
+              !ready ||
+              busy ||
+              protectedOutputs ||
+              !Number.isInteger(injectionSpeed) ||
+              injectionSpeed < 0 ||
+              injectionSpeed > 100
+            }
+            onClick={() =>
+              setConfirm({
+                label: "设置注射泵转速",
+                path: "/api/injection-pump/set",
+                body: { speed: injectionSpeed },
+              })
+            }
+          >
+            设置注射泵转速
+          </button>
+          <button
+            className="danger-outline"
+            disabled={!ready}
+            onClick={() => run("POST", "/api/injection-pump/off")}
+          >
+            停止注射泵
+          </button>
+        </div>
       </div>
       <h3>Jetson / bridge / MAVROS</h3>
       <div className="inline-form">

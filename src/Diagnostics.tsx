@@ -58,11 +58,17 @@ export function Timeline({
       <ol className="timeline-stages">
         {steps.map((step) => {
           const known = !!step.stage || !!step.ack;
+          const ackOnly = !step.stage && !!step.ack;
           const at = step.stage?.at_ms ?? step.ack?.mono_ms;
           const clock = step.stage?.clock_id ?? step.ack?.clock_id;
           return (
-            <li key={step.title} className={known ? "observed" : ""}>
-              {known ? <CheckCircle2 size={18} /> : <Circle size={18} />}
+            <li
+              key={step.title}
+              className={ackOnly ? "observed ack-only" : known ? "observed" : ""}
+            >
+              <span className="timeline-node">
+                {known ? <CheckCircle2 size={18} /> : <Circle size={18} />}
+              </span>
               <div>
                 <strong>{step.title}</strong>
                 <span>
@@ -162,6 +168,18 @@ export default function Diagnostics({
     3000,
   );
   const record = s.requests.find((r) => r.id === selected) ?? s.requests.at(-1);
+  const errorCount = s.diagnostics.filter((d) =>
+    /rejected|invalid|timeout|lost|failed|deferred/.test(d.kind),
+  ).length;
+  const linkObj = object(unpack(link.data));
+  const systemObj = object(unpack(system.data));
+  const latestSys = object(systemObj.latest);
+  const jetsonSys = object(latestSys.jetson);
+  const detectorSys = object(latestSys.detector);
+  const healthSys = object(latestSys.health);
+  const automationSys = object(systemObj.automation);
+  const hasJetsonSummary =
+    Object.keys(linkObj).length > 0 || Object.keys(latestSys).length > 0;
   const rows = s.diagnostics.filter(
     (d) =>
       (!errors ||
@@ -281,7 +299,7 @@ export default function Diagnostics({
                     checked={errors}
                     onChange={(e) => setErrors(e.target.checked)}
                   />
-                  仅异常
+                  仅异常{errorCount > 0 ? ` (${errorCount})` : ""}
                 </label>
               </div>
               <div className="table-scroll packets">
@@ -361,34 +379,115 @@ export default function Diagnostics({
             </div>
             {link.error && <p className="inline-error">{link.error}</p>}
             {!native && <Empty title="在桌面应用中连接 ROS" />}
-            <section>
-              <h3>
-                <Clock size={16} />
-                路由器、MAVROS 与 bridge
-              </h3>
-              <pre>
-                {JSON.stringify(unpack(link.data), null, 2) ?? "等待 ROS 诊断"}
-              </pre>
+            {hasJetsonSummary && (
+              <div className="jetson-summary-grid">
+                <div className="jetson-card">
+                  <span>健康等级</span>
+                  <strong
+                    className={
+                      healthSys.level === "ok"
+                        ? "online-text"
+                        : healthSys.level === "error"
+                          ? "danger-text"
+                          : ""
+                    }
+                  >
+                    {({ ok: "正常", warn: "警告", error: "异常" } as Record<string, string>)[
+                      String(healthSys.level)
+                    ] ?? "未报告"}
+                  </strong>
+                  <small>{String(latestSys.ts ?? "等待报告时间")}</small>
+                </div>
+                <div className="jetson-card">
+                  <span>检测板与串口</span>
+                  <strong
+                    className={
+                      detectorSys.online === true
+                        ? "online-text"
+                        : detectorSys.online === false
+                          ? "danger-text"
+                          : ""
+                    }
+                  >
+                    {detectorSys.online === true
+                      ? "在线"
+                      : detectorSys.online === false
+                        ? "离线"
+                        : "未报告"}
+                  </strong>
+                  <small>
+                    串口：
+                    {automationSys.serial_connected === true
+                      ? "已连接"
+                      : automationSys.serial_connected === false
+                        ? "未连接"
+                        : "未知"}
+                  </small>
+                </div>
+                <div className="jetson-card">
+                  <span>Jetson 负载</span>
+                  <strong>
+                    {typeof jetsonSys.cpu_percent === "number"
+                      ? `CPU ${jetsonSys.cpu_percent.toFixed(0)}%`
+                      : "未报告"}
+                  </strong>
+                  <small>
+                    {typeof jetsonSys.memory_percent === "number"
+                      ? `内存 ${jetsonSys.memory_percent.toFixed(0)}%`
+                      : ""}
+                    {typeof jetsonSys.temperature_c === "number"
+                      ? ` · ${jetsonSys.temperature_c.toFixed(1)} °C`
+                      : ""}
+                  </small>
+                </div>
+                <div className="jetson-card">
+                  <span>ESP32 状态</span>
+                  <strong>
+                    {typeof detectorSys.temperature_c === "number"
+                      ? `${detectorSys.temperature_c.toFixed(1)} °C`
+                      : "未报告"}
+                  </strong>
+                  <small>
+                    {typeof detectorSys.heap_percent_free === "number"
+                      ? `可用内存 ${detectorSys.heap_percent_free.toFixed(0)}%`
+                      : "等待遥测"}
+                  </small>
+                </div>
+              </div>
+            )}
+            <section className="jetson-raw-section">
+              <details open={!hasJetsonSummary}>
+                <summary>
+                  <Clock size={14} /> 路由器、MAVROS 与 bridge（原始 JSON）
+                </summary>
+                <pre>
+                  {JSON.stringify(unpack(link.data), null, 2) ?? "等待 ROS 诊断"}
+                </pre>
+              </details>
             </section>
-            <section>
-              <h3>设备健康与自动化</h3>
+            <section className="jetson-raw-section">
               {system.error ? (
                 <p className="inline-error">{system.error}</p>
               ) : (
-                <pre>
-                  {JSON.stringify(unpack(system.data), null, 2) ??
-                    "等待设备健康"}
-                </pre>
+                <details open={!hasJetsonSummary}>
+                  <summary>设备健康与自动化（原始 JSON）</summary>
+                  <pre>
+                    {JSON.stringify(unpack(system.data), null, 2) ??
+                      "等待设备健康"}
+                  </pre>
+                </details>
               )}
             </section>
-            <section>
-              <h3>Jetson 事件</h3>
+            <section className="jetson-raw-section">
               {events.error ? (
                 <p className="inline-error">{events.error}</p>
               ) : (
-                <pre>
-                  {JSON.stringify(unpack(events.data), null, 2) ?? "等待事件"}
-                </pre>
+                <details>
+                  <summary>Jetson 事件（原始 JSON）</summary>
+                  <pre>
+                    {JSON.stringify(unpack(events.data), null, 2) ?? "等待事件"}
+                  </pre>
+                </details>
               )}
             </section>
           </div>

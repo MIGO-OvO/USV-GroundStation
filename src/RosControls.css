@@ -1,8 +1,32 @@
 .ros-controls {
   min-width: 0;
 }
+.manual-engineering-panel {
+  margin-top: 1.5rem;
+  padding: 14px 16px 16px;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line));
+  border-radius: 8px;
+  background: var(--panel);
+}
+.manual-engineering-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.manual-engineering-head h3 {
+  margin: 0;
+}
+.manual-engineering-panel > .inline-form + .inline-form {
+  margin-top: 12px;
+}
 .ros-controls h3 {
   margin: 1.5rem 0 0.75rem;
+}
+.manual-engineering-panel h3:first-child {
+  margin-top: 0;
 }
 .ros-controls .inline-form {
   flex-wrap: wrap;

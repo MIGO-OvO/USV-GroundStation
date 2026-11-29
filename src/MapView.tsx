@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import maplibregl, {
   type GeoJSONSource,
   type StyleSpecification,
@@ -110,17 +110,23 @@ export default function MapView({
   preferences,
   waypoints = [],
   editing = false,
+  selectedWaypoint = null,
+  onSelectWaypoint,
   onAdd,
   onMove,
   onLocationError,
+  topLeftExtra,
 }: {
   snapshot: Snapshot;
   preferences: Preferences;
   waypoints?: Waypoint[];
   editing?: boolean;
+  selectedWaypoint?: number | null;
+  onSelectWaypoint?: (index: number) => void;
   onAdd?: (lat: number, lon: number) => void;
   onMove?: (index: number, lat: number, lon: number) => void;
   onLocationError?: (error: string | null) => void;
+  topLeftExtra?: ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -129,8 +135,8 @@ export default function MapView({
   const localMarker = useRef<maplibregl.Marker | null>(null);
   const viewport = useRef(readViewport());
   const userMoved = useRef(false);
-  const callbacks = useRef({ onAdd, onMove, editing });
-  callbacks.current = { onAdd, onMove, editing };
+  const callbacks = useRef({ onAdd, onMove, onSelectWaypoint, editing });
+  callbacks.current = { onAdd, onMove, onSelectWaypoint, editing };
   const [loaded, setLoaded] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
   const [localPosition, setLocalPosition] = useState<LocalPosition | null>(
@@ -322,9 +328,14 @@ export default function MapView({
     points.current.forEach((p) => p.remove());
     points.current = waypoints.map((w, i) => {
       const el = document.createElement("button");
-      el.className = `waypoint-marker ${w.sample ? "sampling" : ""}`;
+      el.type = "button";
+      el.className = `waypoint-marker ${w.sample ? "sampling" : ""} ${selectedWaypoint === i ? "selected" : ""}`;
       el.textContent = String(i + 1);
       el.setAttribute("aria-label", `航点 ${i + 1}${w.sample ? "，采样" : ""}`);
+      el.addEventListener("click", (event) => {
+        event.stopPropagation();
+        callbacks.current.onSelectWaypoint?.(i);
+      });
       const marker = new maplibregl.Marker({ element: el, draggable: editing })
         .setLngLat([w.lon, w.lat])
         .addTo(m);
@@ -334,7 +345,20 @@ export default function MapView({
       });
       return marker;
     });
-  }, [waypoints, editing, loaded]);
+  }, [waypoints, editing, selectedWaypoint, loaded]);
+  useEffect(() => {
+    const m = map.current;
+    if (!m || selectedWaypoint == null) return;
+    const target = waypoints[selectedWaypoint];
+    if (!target) return;
+    userMoved.current = true;
+    setFollowing(false);
+    m.easeTo({
+      center: [target.lon, target.lat],
+      zoom: Math.max(m.getZoom(), 15),
+      duration: 250,
+    });
+  }, [selectedWaypoint]);
   useEffect(() => {
     const m = map.current;
     if (!m) return;
@@ -368,13 +392,21 @@ export default function MapView({
         className="map-canvas"
         aria-label={editing ? "航线规划地图，点击添加航点" : "无人船航行地图"}
       />
-      <div className="map-tag">
-        <Crosshair size={14} />
-        {editing ? "点击地图添加航点 · 拖动调整位置" : "WGS 84"}
-        {preferences.offline && <span>离线缓存</span>}
-        {!preferences.offline &&
-          preferences.mapEnabled &&
-          preferences.mapSource === "ros" && <span>ROS 地图</span>}
+      <div className="map-overlay-top-left">
+        <div className="map-tag">
+          <Crosshair size={14} />
+          {editing ? "点击地图添加航点 · 拖动调整位置" : "WGS 84"}
+          {preferences.offline && <span>离线缓存</span>}
+          {!preferences.offline &&
+            preferences.mapEnabled &&
+            preferences.mapSource === "ros" && <span>ROS 地图</span>}
+        </div>
+        {topLeftExtra}
+        {mapError && preferences.mapEnabled && (
+          <div className="map-error" role="status">
+            {mapError}
+          </div>
+        )}
       </div>
       {(!preferences.mapEnabled || !native) && (
         <div className="map-empty">
@@ -383,11 +415,6 @@ export default function MapView({
           <span>
             {native ? "在设置中启用底图" : "请打开桌面程序连接无人船和地图服务"}
           </span>
-        </div>
-      )}
-      {mapError && preferences.mapEnabled && (
-        <div className="map-error" role="status">
-          {mapError}
         </div>
       )}
       <div className="map-controls">

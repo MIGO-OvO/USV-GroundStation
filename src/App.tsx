@@ -26,6 +26,7 @@ import type {
   SendIntent,
 } from "./types";
 import { useStation, native, android, object, call } from "./backend";
+import { useSamplingConfig } from "./SamplingConfiguration";
 import {
   field,
   modes,
@@ -142,8 +143,25 @@ function Cockpit({
   const armed = field(s, "armed"),
     mode = field(s, "mode"),
     status = field(s, "USV_STAT"),
-    fix = field(s, "gps_fix");
+    fix = field(s, "gps_fix"),
+    battPct = field(s, "battery_percent");
   const latest = s.flight_requests.at(-1);
+  const fixState =
+    fix === null
+      ? "neutral"
+      : fix >= 6
+        ? "good"
+        : fix >= 3
+          ? "warn"
+          : "danger";
+  const battState =
+    battPct === null
+      ? "neutral"
+      : battPct <= 20
+        ? "danger"
+        : battPct <= 35
+          ? "warn"
+          : "good";
   return (
     <section className="workspace cockpit" aria-label="驾驶舱">
       <div className="cockpit-body">
@@ -154,92 +172,110 @@ function Cockpit({
             waypoints={draft.waypoints}
             onLocationError={onLocationError}
           />
-          <div className="navigation-metrics">
-            <Metric
-              label="地速"
-              value={number(field(s, "speed"), 2)}
-              unit="m/s"
-            />
-            <Metric
-              label="航向"
-              value={number(field(s, "heading"), 1)}
-              unit="°"
-            />
-            <Metric
-              label="横滚 / 俯仰"
-              value={`${number(field(s, "roll"), 1)} / ${number(field(s, "pitch"), 1)}`}
-              unit="°"
-            />
-            <Metric
-              label="任务项"
-              value={number(field(s, "mission_current"), 0)}
-            />
+          <div className="cockpit-hud">
+            <div className="navigation-metrics">
+              <Metric
+                label="地速"
+                value={number(field(s, "speed"), 2)}
+                unit="m/s"
+              />
+              <Metric
+                label="航向"
+                value={number(field(s, "heading"), 1)}
+                unit="°"
+              />
+              <Metric
+                label="横滚 / 俯仰"
+                value={`${number(field(s, "roll"), 1)} / ${number(field(s, "pitch"), 1)}`}
+                unit="°"
+              />
+              <Metric
+                label="任务项"
+                value={number(field(s, "mission_current"), 0)}
+              />
+            </div>
+            <section className="vessel-status" aria-label="定位与电源">
+              <dl className="telemetry-list vessel-telemetry">
+                <div>
+                  <dt>
+                    <Satellite size={14} />
+                    GPS
+                  </dt>
+                  <dd>
+                    <span className={`hud-badge ${fixState}`}>
+                      {fix === null
+                        ? "未更新"
+                        : fix >= 6
+                          ? "RTK 固定"
+                          : fix === 5
+                            ? "RTK 浮点"
+                            : fix >= 3
+                              ? "已定位"
+                              : "未定位"}
+                    </span>
+                    <small>{number(field(s, "satellites"), 0)} 颗卫星</small>
+                  </dd>
+                </div>
+                <div>
+                  <dt>HDOP</dt>
+                  <dd>
+                    <Reading s={s} name="hdop" digits={2} />
+                  </dd>
+                </div>
+                <div>
+                  <dt>
+                    <Battery size={14} />
+                    电池
+                  </dt>
+                  <dd>
+                    <span className="hud-battery-line">
+                      <Reading s={s} name="battery_percent" digits={0} unit=" %" />
+                      <small>
+                        <Reading
+                          s={s}
+                          name="battery_voltage"
+                          digits={2}
+                          unit=" V"
+                        />
+                      </small>
+                    </span>
+                    <span
+                      className={`hud-battery-bar ${battState}`}
+                      aria-hidden="true"
+                    >
+                      <span
+                        style={{
+                          width: `${battPct !== null ? Math.max(0, Math.min(100, battPct)) : 0}%`,
+                        }}
+                      />
+                    </span>
+                  </dd>
+                </div>
+              </dl>
+            </section>
           </div>
-          <section className="vessel-status" aria-label="定位与电源">
-            <dl className="telemetry-list vessel-telemetry">
-              <div>
-                <dt>
-                  <Satellite size={15} />
-                  GPS
-                </dt>
-                <dd>
-                  {fix === null
-                    ? "未更新"
-                    : fix >= 6
-                      ? "RTK 固定"
-                      : fix === 5
-                        ? "RTK 浮点"
-                        : fix >= 3
-                          ? "已定位"
-                          : "未定位"}
-                  <small>{number(field(s, "satellites"), 0)} 颗卫星</small>
-                </dd>
-              </div>
-              <div>
-                <dt>HDOP</dt>
-                <dd>
-                  <Reading s={s} name="hdop" digits={2} />
-                </dd>
-              </div>
-              <div>
-                <dt>
-                  <Battery size={15} />
-                  电池
-                </dt>
-                <dd>
-                  <Reading s={s} name="battery_percent" digits={0} unit=" %" />
-                  <small>
-                    <Reading
-                      s={s}
-                      name="battery_voltage"
-                      digits={2}
-                      unit=" V"
-                    />
-                  </small>
-                </dd>
-              </div>
-            </dl>
-          </section>
         </div>
         <aside className="operations-panel">
-          <button className="text-button cockpit-plan" onClick={onPlan}>
-            规划航线 <ArrowRight size={15} />
-          </button>
-          <section>
+          <section className="ops-card">
             <div className="section-heading">
               <h2>航行控制</h2>
-              <span className="mode-label">
-                {mode === null ? "模式待更新" : (modes[mode] ?? String(mode))}
-              </span>
+              <button className="text-button cockpit-plan" onClick={onPlan}>
+                规划航线 <ArrowRight size={14} />
+              </button>
             </div>
-            <div className="arm-row">
-              <span className={armed === 1 ? "warning-text" : "muted"}>
-                {armed === null
-                  ? "解锁状态待更新"
-                  : armed
-                    ? "推进已解锁"
-                    : "推进已上锁"}
-              </span>
+            <div className={`arm-row ${armed === 1 ? "armed" : ""}`}>
+              <div className="arm-status-meta">
+                <span className={armed === 1 ? "warning-text" : "muted"}>
+                  {armed === null
+                    ? "解锁状态待更新"
+                    : armed
+                      ? "推进已解锁"
+                      : "推进已上锁"}
+                </span>
+                <span className="mode-label">
+                  {mode === null ? "模式待更新" : (modes[mode] ?? String(mode))}
+                </span>
+              </div>
               <button
                 className={armed === 1 ? "" : "primary"}
                 disabled={
@@ -257,6 +293,8 @@ function Cockpit({
             </div>
             <div className="mode-buttons">
               <button
+                className={mode === 5 ? "mode-active" : ""}
+                aria-pressed={mode === 5}
                 disabled={!s.navigation.loiter}
                 onClick={() =>
                   void send({ type: "mode", mode: 5, confirmed: true })
@@ -265,6 +303,8 @@ function Cockpit({
                 LOITER 定点驻留
               </button>
               <button
+                className={mode === 10 ? "mode-active" : ""}
+                aria-pressed={mode === 10}
                 disabled={!s.navigation.auto}
                 title={s.navigation.auto_reason ?? undefined}
                 onClick={() =>
@@ -277,6 +317,8 @@ function Cockpit({
                 AUTO 任务
               </button>
               <button
+                className={mode === 0 ? "mode-active" : ""}
+                aria-pressed={mode === 0}
                 disabled={!s.navigation.manual || mode === 0}
                 onClick={() =>
                   void send(
@@ -288,6 +330,8 @@ function Cockpit({
                 MANUAL 手动
               </button>
               <button
+                className={`mode-rtl ${mode === 11 ? "mode-active" : ""}`}
+                aria-pressed={mode === 11}
                 disabled={!s.navigation.rtl}
                 onClick={() =>
                   void send(
@@ -299,6 +343,11 @@ function Cockpit({
                 RTL 返航
               </button>
             </div>
+            {s.link === "connected" &&
+              !s.navigation.auto &&
+              s.navigation.auto_reason && (
+                <p className="caption ops-hint">{s.navigation.auto_reason}</p>
+              )}
             {latest && (
               <p
                 className={`flight-feedback ${latest.state === "unknown" ? "warning-text" : ""}`}
@@ -311,27 +360,30 @@ function Cockpit({
             )}
           </section>
 
-          <section>
+          <section className="ops-card">
             <div className="section-heading">
               <h2>采样载荷</h2>
               <span
-                className={`status-dot ${s.payload_online ? "online" : ""}`}
-              />
-            </div>
-            <div className="payload-overview">
-              <strong>
+                className={`payload-pill ${s.payload_online ? (status === 3 ? "danger" : [1, 2, 8, 14].includes(status ?? -1) ? "active" : "online") : ""}`}
+              >
+                <span
+                  className={`status-dot ${s.payload_online ? "online" : ""}`}
+                />
                 {s.payload_online
                   ? status === null
                     ? "状态待更新"
                     : (statuses[status] ?? `状态 ${status}`)
                   : "载荷离线"}
-              </strong>
+              </span>
+            </div>
+            <div className="payload-overview">
+              <span className="muted">当前进度</span>
               <span>
                 步骤 <Reading s={s} name="USV_STEP" digits={0} /> /{" "}
                 <Reading s={s} name="USV_STOT" digits={0} />
               </span>
             </div>
-            <dl className="telemetry-list compact-list">
+            <dl className="telemetry-list compact-list payload-tiles">
               <div>
                 <dt>电压</dt>
                 <dd>
@@ -348,7 +400,7 @@ function Cockpit({
             <PayloadControls s={s} send={send} compact />
           </section>
           {s.requests.length > 0 && (
-            <section className="panel-request">
+            <section className="ops-card panel-request">
               <h2>命令反馈</h2>
               <RequestSummary record={s.requests.at(-1)} onOpen={onRequest} />
             </section>
@@ -361,6 +413,7 @@ function Cockpit({
 
 export default function App() {
   const { snapshot: s, error, send: backendSend } = useStation();
+  const samplingConfig = useSamplingConfig(s);
   const [workspace, setWorkspace] = useState<Workspace>("cockpit");
   const [preferences, setPreferences] = useState<Preferences>(loadPreferences);
   const [draft, setDraft] = useState<MissionDraft>(loadDraft);
@@ -476,6 +529,11 @@ export default function App() {
   ] as const;
   const locked = s.safety.emergency_latched || s.safety.outputs_unknown;
   const desktopChrome = native && !android;
+  const headerMode = field(s, "mode");
+  const headerArmed = field(s, "armed");
+  const headerBattery = field(s, "battery_percent");
+  const headerVoltage = field(s, "battery_voltage");
+  const headerPayloadStat = s.payload_online ? field(s, "USV_STAT") : null;
   return (
     <div className={`app-shell${locationError ? " has-location-warning" : ""}`}>
       <header
@@ -483,7 +541,7 @@ export default function App() {
         data-tauri-drag-region={desktopChrome ? "deep" : undefined}
       >
         <div className="brand">
-          <Compass size={24} strokeWidth={1.6} />
+          <Compass size={22} strokeWidth={1.7} />
           <strong>
             USV<span>GroundStation</span>
           </strong>
@@ -502,26 +560,59 @@ export default function App() {
                   ? "连接无人船"
                   : "浏览器预览"}
           </button>
+          {s.link === "connected" && headerMode !== null && (
+            <span className="header-chip header-mode">
+              {modes[headerMode] ?? String(headerMode)}
+            </span>
+          )}
+          {s.link === "connected" && headerArmed !== null && (
+            <span
+              className={`header-chip ${headerArmed === 1 ? "header-armed" : "header-disarmed"}`}
+            >
+              {headerArmed === 1 ? "已解锁" : "已上锁"}
+            </span>
+          )}
+          {s.link === "connected" &&
+            (headerBattery !== null || headerVoltage !== null) && (
+              <span
+                className={`header-chip header-battery ${headerBattery !== null && headerBattery <= 20 ? "danger" : ""}`}
+              >
+                <Battery size={13} />
+                {headerBattery !== null
+                  ? `${Math.round(headerBattery)}%`
+                  : ""}
+                {headerVoltage !== null && (
+                  <small>{headerVoltage.toFixed(1)}V</small>
+                )}
+              </span>
+            )}
           <span
             className={`payload-link ${s.payload_online ? "online-text" : ""}`}
           >
-            <Waves size={15} />
-            载荷 {s.payload_online ? "在线" : "离线"}
+            <Waves size={14} />
+            载荷{" "}
+            {s.payload_online
+              ? headerPayloadStat !== null
+                ? (statuses[headerPayloadStat] ?? "在线")
+                : "在线"
+              : "离线"}
           </span>
         </div>
-        <button
-          className="emergency-button"
-          disabled={s.link !== "connected"}
-          onClick={() =>
-            void send(
-              { type: "emergency_stop", confirmed: true },
-              `对无人船 ${s.telemetry.system_id} 执行推进强制上锁和载荷全输出停止，两部分将分别等待真实状态与回执。`,
-            )
-          }
-        >
-          <OctagonAlert size={19} />
-          急停
-        </button>
+        <div className="header-emergency">
+          <button
+            className="emergency-button"
+            disabled={s.link !== "connected"}
+            onClick={() =>
+              void send(
+                { type: "emergency_stop", confirmed: true },
+                `对无人船 ${s.telemetry.system_id} 执行推进强制上锁和载荷全输出停止，两部分将分别等待真实状态与回执。`,
+              )
+            }
+          >
+            <OctagonAlert size={17} />
+            急停
+          </button>
+        </div>
         {desktopChrome && <WindowControls notify={notify} />}
       </header>
       <nav className="app-nav" aria-label="主工作区">
@@ -576,9 +667,11 @@ export default function App() {
           </div>
         )}
         {locked && (
-          <div className="safety-banner">
+          <div
+            className={`safety-banner ${s.safety.emergency_latched ? "safety-banner-emergency" : ""}`}
+          >
             <div className="safety-title">
-              <ShieldCheck size={20} />
+              <ShieldCheck size={19} />
               <strong>
                 {s.safety.emergency_latched
                   ? "急停保护保持中"
@@ -597,6 +690,7 @@ export default function App() {
               </div>
             )}
             <button
+              className={s.safety.emergency_latched ? "safety-verify-btn" : ""}
               disabled={!s.navigation.verify_stop}
               onClick={() =>
                 void send(
@@ -636,7 +730,7 @@ export default function App() {
             s={s}
             preferences={preferences}
             send={send}
-            notify={notify}
+            samplingConfig={samplingConfig}
             series={series}
             onRequest={openRequest}
           />
