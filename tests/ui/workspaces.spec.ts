@@ -25,6 +25,24 @@ for (const viewport of [
       animations: "disabled",
     });
     await page.getByRole("button", { name: "规划航线", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "航线规划" })).toHaveCount(
+      0,
+    );
+    const plannerHeading = page.locator(".planner-heading");
+    const plannerContent = page.locator(".planner-content");
+    await expect(
+      plannerHeading.getByRole("button", { name: "上传并校验" }),
+    ).toBeDisabled();
+    await expect(
+      plannerHeading.getByRole("button", { name: "AUTO 执行 / 继续" }),
+    ).toBeDisabled();
+    const [headingBox, contentBox] = await Promise.all([
+      plannerHeading.boundingBox(),
+      plannerContent.boundingBox(),
+    ]);
+    expect(headingBox!.y + headingBox!.height).toBeLessThanOrEqual(
+      contentBox!.y + 1,
+    );
     await page.getByRole("button", { name: "添加航点", exact: true }).click();
     await page
       .getByRole("checkbox", { name: "航点 1 采样", exact: true })
@@ -40,6 +58,11 @@ for (const viewport of [
     await expect(
       page.getByRole("checkbox", { name: "航点 2 采样", exact: true }),
     ).toBeChecked();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth,
+      ),
+    ).toBe(true);
     await page.screenshot({
       path: `.impeccable/review/planner-${viewport.width}.png`,
       fullPage: true,

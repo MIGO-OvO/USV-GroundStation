@@ -13,6 +13,13 @@ pub fn safety_command(c: u16) -> bool {
 pub fn task_command(c: u16) -> bool {
     matches!(c, 31010 | 31014 | 31015)
 }
+pub fn task_running_status(command: u16, status: f64) -> bool {
+    match command {
+        31014 => status == 4.0,
+        31015 => [1.0, 2.0, 8.0, 11.0, 14.0].contains(&status),
+        _ => [1.0, 2.0, 8.0, 11.0].contains(&status),
+    }
+}
 pub fn timeout_ms(c: u16) -> u64 {
     if c == 31018 {
         40000
@@ -343,7 +350,13 @@ pub fn apply_event(
                 && r.command == event.command
         })
         .ok_or("USVE1 不属于已知请求")?;
-    if event.seq <= r.seq {
+    let recover_same_seq = !r.retired
+        && r.state == RequestState::Unknown
+        && r.seq > 0
+        && event.seq == r.seq
+        && !(event.phase == "request" && event.outcome == "unknown")
+        && !(event.phase == "progress" && safety_command(r.command));
+    if event.seq < r.seq || (event.seq == r.seq && !recover_same_seq) {
         return Err("USVE1 序号重复或倒退".into());
     }
     let next_survey = r.command == 31015
@@ -352,7 +365,14 @@ pub fn apply_event(
         })
         && !event.attempt_id.is_empty()
         && matches!(event.phase.as_str(), "progress" | "terminal");
-    if r.retired || (r.event.as_ref().is_some_and(|e| e.phase == "terminal") && !next_survey) {
+    let terminal_replay = recover_same_seq
+        && event.phase == "terminal"
+        && r.event.as_ref().is_some_and(|e| e.phase == "terminal");
+    if r.retired
+        || (r.event.as_ref().is_some_and(|e| e.phase == "terminal")
+            && !next_survey
+            && !terminal_replay)
+    {
         r.stage(
             now,
             clock,
@@ -429,11 +449,7 @@ pub fn sync_tasks(records: &mut [RequestRecord], t: &Telemetry, now: u64, clock:
         .iter_mut()
         .filter(|r| !r.retired && task_command(r.command) && Some(r.target_system) == t.system_id)
     {
-        let running = match r.command {
-            31014 => status == 4.0,
-            31015 => [1.0, 2.0, 8.0, 11.0, 14.0].contains(&status),
-            _ => [1.0, 2.0, 8.0, 11.0].contains(&status),
-        };
+        let running = task_running_status(r.command, status);
         if running && r.attempts > 0 {
             r.observed_running = true;
         }

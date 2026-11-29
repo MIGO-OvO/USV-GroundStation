@@ -527,7 +527,6 @@ export default function App() {
     { key: "sampling", label: "采样", icon: FlaskConical },
     { key: "diagnostics", label: "诊断", icon: Radio },
   ] as const;
-  const locked = s.safety.emergency_latched || s.safety.outputs_unknown;
   const desktopChrome = native && !android;
   const headerMode = field(s, "mode");
   const headerArmed = field(s, "armed");
@@ -666,43 +665,7 @@ export default function App() {
               : `诊断日志：${s.log_error}`}
           </div>
         )}
-        {locked && (
-          <div
-            className={`safety-banner ${s.safety.emergency_latched ? "safety-banner-emergency" : ""}`}
-          >
-            <div className="safety-title">
-              <ShieldCheck size={19} />
-              <strong>
-                {s.safety.emergency_latched
-                  ? "急停保护保持中"
-                  : "设备输出状态待同步"}
-              </strong>
-              <span>停止结果和后续状态到齐后恢复操作</span>
-            </div>
-            {s.safety.emergency_latched && (
-              <div className="safety-evidence">
-                <Evidence confirmed={s.safety.propulsion_confirmed}>
-                  推进上锁
-                </Evidence>
-                <Evidence confirmed={s.safety.payload_confirmed}>
-                  载荷全输出停止
-                </Evidence>
-              </div>
-            )}
-            <button
-              className={s.safety.emergency_latched ? "safety-verify-btn" : ""}
-              disabled={!s.navigation.verify_stop}
-              onClick={() =>
-                void send(
-                  { type: "verify_stop", onsite_confirmed: true },
-                  "已在现场确认推进和载荷均已停止，解除本次急停保护。",
-                )
-              }
-            >
-              确认现场停止
-            </button>
-          </div>
-        )}
+        <SafetyBanner s={s} send={send} />
         {workspace === "cockpit" && (
           <Cockpit
             s={s}
@@ -828,6 +791,85 @@ export default function App() {
           }}
           onConfirm={(name) => void execute(confirmation.intent, name)}
         />
+      )}
+    </div>
+  );
+}
+
+export function SafetyBanner({ s, send }: { s: Snapshot; send: SendIntent }) {
+  if (!s.safety.emergency_latched && !s.safety.outputs_unknown) return null;
+  const stopPayloadAction = s.actions.find((a) => a.command === 31011);
+  return (
+    <div
+      className={`safety-banner ${s.safety.emergency_latched ? "safety-banner-emergency" : ""}`}
+    >
+      <div className="safety-title">
+        <ShieldCheck size={19} />
+        <strong>
+          {s.safety.emergency_latched
+            ? "急停保护保持中"
+            : "设备输出状态待同步"}
+        </strong>
+        <span>
+          {s.safety.emergency_latched
+            ? "停止结果和后续状态到齐后恢复操作"
+            : "等待载荷状态自动同步；若长时间未恢复，可重读状态或执行停止采样及输出"}
+        </span>
+      </div>
+      {s.safety.emergency_latched ? (
+        <>
+          <div className="safety-evidence">
+            <Evidence confirmed={s.safety.propulsion_confirmed}>
+              推进上锁
+            </Evidence>
+            <Evidence confirmed={s.safety.payload_confirmed}>
+              载荷全输出停止
+            </Evidence>
+          </div>
+          <button
+            className="safety-verify-btn"
+            disabled={!s.navigation.verify_stop}
+            onClick={() =>
+              void send(
+                { type: "verify_stop", onsite_confirmed: true },
+                "已在现场确认推进和载荷均已停止，解除本次急停保护。",
+              )
+            }
+          >
+            确认现场停止
+          </button>
+        </>
+      ) : (
+        <div className="safety-actions">
+          <button
+            type="button"
+            disabled={s.link !== "connected"}
+            title="通过飞控重新读取 Jetson 载荷状态"
+            onClick={() => void send({ type: "refresh_payload" })}
+          >
+            重读状态
+          </button>
+          <button
+            type="button"
+            className="danger-outline"
+            disabled={!stopPayloadAction?.allowed}
+            title={stopPayloadAction?.reason || "停止采样及输出"}
+            onClick={() =>
+              void send(
+                {
+                  type: "payload",
+                  command: 31011,
+                  param1: 0,
+                  param2: 0,
+                  confirmed: true,
+                },
+                `对无人船 ${s.telemetry.system_id} 执行停止采样及输出。`,
+              )
+            }
+          >
+            停止采样及输出
+          </button>
+        </div>
       )}
     </div>
   );

@@ -17,35 +17,10 @@ import type {
   MissionDraft,
   SendIntent,
   Notify,
-  Waypoint,
 } from "./types";
 import MapView from "./MapView";
 import { parseMission, stateText, field } from "./format";
 import { saveText } from "./backend";
-
-function routeDistanceMeters(waypoints: Waypoint[]): number {
-  let total = 0;
-  const R = 6371000;
-  for (let i = 1; i < waypoints.length; i++) {
-    const a = waypoints[i - 1],
-      b = waypoints[i];
-    const dLat = ((b.lat - a.lat) * Math.PI) / 180;
-    const dLon = ((b.lon - a.lon) * Math.PI) / 180;
-    const lat1 = (a.lat * Math.PI) / 180;
-    const lat2 = (b.lat * Math.PI) / 180;
-    const h =
-      Math.sin(dLat / 2) ** 2 +
-      Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-    total += 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
-  }
-  return total;
-}
-
-function formatDistance(meters: number): string {
-  return meters >= 1000
-    ? `${(meters / 1000).toFixed(2)} km`
-    : `${Math.round(meters)} m`;
-}
 
 export default function Planner({
   s,
@@ -111,69 +86,142 @@ export default function Planner({
       notify(String(e), true);
     }
   }
-  const total =
-    draft.waypoints.length +
-    draft.waypoints.filter((w) => w.sample).length +
-    (draft.waypoints.length ? 1 : 0);
-  const distanceM = routeDistanceMeters(draft.waypoints);
   const activeSelected =
     selected !== null && selected < draft.waypoints.length ? selected : null;
+  const showSyncStatus = s.mission.state !== "idle" || s.mission.total > 0;
   return (
-    <section className="workspace planner">
-      <header className="workspace-heading">
-        <div>
-          <h1>航线规划</h1>
-          <p>
-            {draft.waypoints.length} 个航点 ·{" "}
-            {draft.waypoints.filter((w) => w.sample).length} 个采样点
-            {draft.waypoints.length >= 2 &&
-              ` · 预计航程 ${formatDistance(distanceM)}`}
-            {" · "}
-            {total} 个 MAVLink 任务项
-          </p>
-        </div>
-        <div className="button-row">
-          <input
-            ref={file}
-            type="file"
-            accept=".json,application/json"
-            className="visually-hidden"
-            aria-label="导入任务文件"
-            onChange={(e) => {
-              void importFile(e.target.files?.[0]);
-              e.target.value = "";
-            }}
-          />
-          {draft.waypoints.length >= 2 && (
+    <section className="workspace planner" aria-label="航线">
+      <header className="workspace-heading planner-heading">
+        <div className="planner-toolbar">
+          <div className="planner-toolbar-group" role="group" aria-label="任务同步">
             <button
-              onClick={() => {
-                setDraft({
-                  ...draft,
-                  waypoints: [...draft.waypoints].reverse(),
-                });
-                setSelected(null);
-              }}
-              title="反转航点顺序"
+              className="primary"
+              disabled={!s.navigation.upload || !draft.waypoints.length}
+              title={s.mission.detail || "飞控上锁后可上传任务"}
+              onClick={() =>
+                void send(
+                  { type: "upload_mission", draft, confirmed: true },
+                  `将 ${draft.waypoints.length} 个航点上传至无人船 ${s.telemetry.system_id}，替换当前飞控任务。完成后会逐项回读校验。`,
+                )
+              }
             >
-              <ArrowUpDown size={15} />
-              反转
+              <Upload size={15} />
+              上传并校验
             </button>
-          )}
-          <button onClick={() => file.current?.click()}>
-            <FileUp size={16} />
-            导入
-          </button>
-          <button
-            disabled={!draft.waypoints.length}
-            onClick={() =>
-              void saveText("usv-mission.json", JSON.stringify(draft, null, 2))
-                .then((p) => notify(`任务已导出：${p}`))
-                .catch((e) => notify(String(e), true))
-            }
+            <button
+              disabled={s.link !== "connected"}
+              onClick={() => void send({ type: "download_mission" })}
+            >
+              <Download size={15} />
+              下载任务
+            </button>
+            {s.mission.draft && (
+              <button
+                onClick={() => {
+                  setDraft(s.mission.draft!);
+                  notify("已将完整回读任务载入草稿");
+                }}
+              >
+                载入回读
+              </button>
+            )}
+            {showSyncStatus && (
+              <span
+                className="planner-sync-pill"
+                title={s.mission.detail || undefined}
+              >
+                <span>{stateText[s.mission.state] ?? s.mission.state}</span>
+                {s.mission.total > 0 && (
+                  <progress max={s.mission.total} value={s.mission.completed} />
+                )}
+              </span>
+            )}
+          </div>
+          <div
+            className="planner-toolbar-group"
+            role="group"
+            aria-label="现场航行控制"
           >
-            <FileDown size={16} />
-            导出
-          </button>
+            <button
+              disabled={!s.navigation.auto}
+              title={s.navigation.auto_reason ?? undefined}
+              onClick={() =>
+                void send(
+                  { type: "mode", mode: 10, confirmed: true },
+                  `将无人船 ${s.telemetry.system_id} 切换至 AUTO，执行或继续当前任务。`,
+                )
+              }
+            >
+              AUTO 执行 / 继续
+            </button>
+            <button
+              disabled={!s.navigation.loiter}
+              onClick={() =>
+                void send({ type: "mode", mode: 5, confirmed: true })
+              }
+            >
+              LOITER 定点驻留
+            </button>
+            <button
+              className="danger-outline"
+              disabled={!s.navigation.hold}
+              onClick={() =>
+                void send(
+                  { type: "stop_mission", confirmed: true },
+                  "切换 HOLD 停止推进，同时停止采样及载荷输出。飞控保留当前任务进度。",
+                )
+              }
+            >
+              停止任务与采样
+            </button>
+          </div>
+          <div
+            className="planner-toolbar-group planner-draft-tools"
+            role="group"
+            aria-label="航线草稿"
+          >
+            <input
+              ref={file}
+              type="file"
+              accept=".json,application/json"
+              className="visually-hidden"
+              aria-label="导入任务文件"
+              onChange={(e) => {
+                void importFile(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+            {draft.waypoints.length >= 2 && (
+              <button
+                onClick={() => {
+                  setDraft({
+                    ...draft,
+                    waypoints: [...draft.waypoints].reverse(),
+                  });
+                  setSelected(null);
+                }}
+                title="反转航点顺序"
+              >
+                <ArrowUpDown size={15} />
+                反转
+              </button>
+            )}
+            <button onClick={() => file.current?.click()}>
+              <FileUp size={15} />
+              导入
+            </button>
+            <button
+              disabled={!draft.waypoints.length}
+              onClick={() =>
+                void saveText("usv-mission.json", JSON.stringify(draft, null, 2))
+                  .then((p) => notify(`任务已导出：${p}`))
+                  .catch((e) => notify(String(e), true))
+              }
+            >
+              <FileDown size={15} />
+              导出
+            </button>
+          </div>
         </div>
       </header>
       <div className="planner-content">
@@ -365,91 +413,6 @@ export default function Planner({
               <p className="empty-plan">
                 点击地图或添加航点，然后打开对应航点的定点采样开关。
               </p>
-            )}
-          </div>
-          <div className="plan-action-group">
-            <div className="transfer-status">
-              <div>
-                <strong>
-                  任务同步 · {stateText[s.mission.state] ?? s.mission.state}
-                </strong>
-                <span>{s.mission.detail || "飞控上锁后可上传任务"}</span>
-              </div>
-              {s.mission.total > 0 && (
-                <progress max={s.mission.total} value={s.mission.completed} />
-              )}
-            </div>
-            <div className="plan-actions">
-              <button
-                className="primary"
-                disabled={!s.navigation.upload || !draft.waypoints.length}
-                onClick={() =>
-                  void send(
-                    { type: "upload_mission", draft, confirmed: true },
-                    `将 ${draft.waypoints.length} 个航点上传至无人船 ${s.telemetry.system_id}，替换当前飞控任务。完成后会逐项回读校验。`,
-                  )
-                }
-              >
-                <Upload size={16} />
-                上传并校验
-              </button>
-              <button
-                disabled={s.link !== "connected"}
-                onClick={() => void send({ type: "download_mission" })}
-              >
-                <Download size={16} />
-                下载任务
-              </button>
-              {s.mission.draft && (
-                <button
-                  onClick={() => {
-                    setDraft(s.mission.draft!);
-                    notify("已将完整回读任务载入草稿");
-                  }}
-                >
-                  载入回读
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="plan-execution-group">
-            <span className="plan-group-label">现场航行控制</span>
-            <div className="button-row navigation-row">
-              <button
-                disabled={!s.navigation.auto}
-                title={s.navigation.auto_reason ?? undefined}
-                onClick={() =>
-                  void send(
-                    { type: "mode", mode: 10, confirmed: true },
-                    `将无人船 ${s.telemetry.system_id} 切换至 AUTO，执行或继续当前任务。`,
-                  )
-                }
-              >
-                AUTO 执行 / 继续
-              </button>
-              <button
-                disabled={!s.navigation.loiter}
-                onClick={() =>
-                  void send({ type: "mode", mode: 5, confirmed: true })
-                }
-              >
-                LOITER 定点驻留
-              </button>
-              <button
-                className="danger-outline"
-                disabled={!s.navigation.hold}
-                onClick={() =>
-                  void send(
-                    { type: "stop_mission", confirmed: true },
-                    "切换 HOLD 停止推进，同时停止采样及载荷输出。飞控保留当前任务进度。",
-                  )
-                }
-              >
-                停止任务与采样
-              </button>
-            </div>
-            {s.navigation.auto_reason && (
-              <p className="caption">{s.navigation.auto_reason}</p>
             )}
           </div>
         </div>

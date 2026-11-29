@@ -285,3 +285,50 @@ it("does not present standard ACK as correlated acceptance or execution", () => 
   ).toBeInTheDocument();
   expect(screen.getAllByText("未确认")).toHaveLength(3);
 });
+
+it("offers reread and full stop instead of disabled onsite stop verification when outputs are syncing", async () => {
+  mock.snapshot.link = "connected";
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.safety.outputs_unknown = true;
+  mock.snapshot.actions = mock.snapshot.actions.map((a) =>
+    a.command === 31011 ? { ...a, allowed: true, reason: "" } : a,
+  );
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  const view = render(<App />);
+  const banner = screen
+    .getByText("设备输出状态待同步")
+    .closest(".safety-banner") as HTMLElement;
+  expect(banner).toBeInTheDocument();
+  expect(
+    within(banner).queryByRole("button", { name: "确认现场停止" }),
+  ).not.toBeInTheDocument();
+
+  await act(async () =>
+    fireEvent.click(within(banner).getByRole("button", { name: "重读状态" })),
+  );
+  expect(mock.send).toHaveBeenCalledWith({ type: "refresh_payload" });
+
+  fireEvent.click(
+    within(banner).getByRole("button", { name: "停止采样及输出" }),
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent("停止采样及输出");
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" })),
+  );
+  expect(mock.send).toHaveBeenLastCalledWith({
+    type: "payload",
+    command: 31011,
+    param1: 0,
+    param2: 0,
+    confirmed: true,
+  });
+
+  mock.snapshot.safety.emergency_latched = true;
+  view.rerender(<App />);
+  expect(screen.getByText("急停保护保持中")).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: "确认现场停止" }),
+  ).toBeDisabled();
+});

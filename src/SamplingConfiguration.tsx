@@ -16,14 +16,41 @@ import "./SamplingConfiguration.css";
 
 const path = "/api/config";
 const axes = ["X", "Y", "Z", "A"] as const;
+type Axis = (typeof axes)[number];
 type Step = Record<string, unknown>;
 type Sequence = { steps: Step[]; loop_count: number };
-type Draft = { steps: Step[]; loops: string; infinite: boolean };
+type Preflight = {
+  oil_axis: Axis | null;
+  separation_turns: number;
+  separation_rpm: number;
+};
+type SamplingPayload = {
+  sampling_sequence: Sequence;
+  preflight: Preflight;
+  hasPreflight: boolean;
+};
+type SavePayload = {
+  sampling_sequence: Sequence;
+  pump_settings?: { preflight: Preflight };
+};
+type Draft = {
+  steps: Step[];
+  loops: string;
+  infinite: boolean;
+  oilAxis: Axis | "";
+  separationTurns: string;
+  separationRpm: string;
+};
 
-function readSequence(result: unknown): Sequence {
-  const { steps, loop_count } = object(
-    object(unpack(result)).sampling_sequence,
-  );
+const defaultPreflight: Preflight = {
+  oil_axis: null,
+  separation_turns: 0,
+  separation_rpm: 5,
+};
+
+function readConfig(result: unknown): SamplingPayload {
+  const root = object(unpack(result));
+  const { steps, loop_count } = object(root.sampling_sequence);
   if (
     !Array.isArray(steps) ||
     !steps.every(isConfig) ||
@@ -33,18 +60,60 @@ function readSequence(result: unknown): Sequence {
   ) {
     throw new Error("船端返回的采样配置无效");
   }
-  return { steps, loop_count };
-}
-
-function toDraft(sequence: Sequence): Draft {
+  const pumpSettings = isConfig(root.pump_settings) ? root.pump_settings : null;
+  const rawPreflight =
+    pumpSettings && isConfig(pumpSettings.preflight)
+      ? pumpSettings.preflight
+      : null;
+  if (!rawPreflight) {
+    return {
+      sampling_sequence: { steps, loop_count },
+      preflight: { ...defaultPreflight },
+      hasPreflight: false,
+    };
+  }
+  const oil_axis =
+    rawPreflight.oil_axis === undefined || rawPreflight.oil_axis === null
+      ? null
+      : typeof rawPreflight.oil_axis === "string" &&
+          axes.includes(rawPreflight.oil_axis as Axis)
+        ? (rawPreflight.oil_axis as Axis)
+        : (() => {
+            throw new Error("船端返回的油相泵轴无效");
+          })();
+  const separation_turns = rawPreflight.separation_turns ?? 0;
+  const separation_rpm = rawPreflight.separation_rpm ?? 5;
+  if (
+    typeof separation_turns !== "number" ||
+    !Number.isFinite(separation_turns) ||
+    separation_turns < 0 ||
+    separation_turns > 10 ||
+    typeof separation_rpm !== "number" ||
+    !Number.isFinite(separation_rpm) ||
+    separation_rpm < 0.1 ||
+    separation_rpm > 20
+  ) {
+    throw new Error("船端返回的油相间隔参数无效");
+  }
   return {
-    steps: sequence.steps,
-    loops: String(sequence.loop_count || 1),
-    infinite: sequence.loop_count === 0,
+    sampling_sequence: { steps, loop_count },
+    preflight: { oil_axis, separation_turns, separation_rpm },
+    hasPreflight: true,
   };
 }
 
-function configJSON(value: Sequence) {
+function toDraft(payload: SamplingPayload): Draft {
+  return {
+    steps: payload.sampling_sequence.steps,
+    loops: String(payload.sampling_sequence.loop_count || 1),
+    infinite: payload.sampling_sequence.loop_count === 0,
+    oilAxis: payload.preflight.oil_axis ?? "",
+    separationTurns: String(payload.preflight.separation_turns),
+    separationRpm: String(payload.preflight.separation_rpm),
+  };
+}
+
+function configJSON(value: unknown) {
   return JSON.stringify(value, (_, entry: unknown) =>
     isConfig(entry)
       ? Object.fromEntries(
@@ -73,7 +142,7 @@ function nonnegative(value: unknown, integer = false) {
   );
 }
 
-function toSequence(draft: Draft): Sequence {
+function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
   const loop_count = draft.infinite ? 0 : Number(draft.loops);
   if (!draft.infinite && (!Number.isSafeInteger(loop_count) || loop_count < 1))
     throw new Error("循环次数须为正整数");
@@ -92,7 +161,44 @@ function toSequence(draft: Draft): Sequence {
     }
     return { ...step, interval: Number(step.interval ?? 0) };
   });
-  return { steps, loop_count };
+  const turnsText = draft.separationTurns.trim();
+  const separation_turns = Number(turnsText);
+  if (
+    turnsText === "" ||
+    !Number.isFinite(separation_turns) ||
+    separation_turns < 0 ||
+    separation_turns > 10
+  ) {
+    throw new Error("油相间隔圈数须在 0 至 10 之间");
+  }
+  if (separation_turns > 0 && separation_turns < 0.01) {
+    throw new Error("启用油相间隔时圈数至少为 0.01");
+  }
+  const oil_axis: Axis | null = draft.oilAxis ? draft.oilAxis : null;
+  if (separation_turns > 0 && oil_axis === null) {
+    throw new Error("启用油相间隔前请先选择油相泵轴");
+  }
+  const rpmText = draft.separationRpm.trim();
+  const separation_rpm = Number(rpmText);
+  if (
+    rpmText === "" ||
+    !Number.isFinite(separation_rpm) ||
+    separation_rpm < 0.1 ||
+    separation_rpm > 20
+  ) {
+    throw new Error("油相间隔转速须在 0.1 至 20 RPM 之间");
+  }
+  const preflight: Preflight = {
+    oil_axis,
+    separation_turns,
+    separation_rpm,
+  };
+  const includePreflight =
+    loaded.hasPreflight ||
+    configJSON(preflight) !== configJSON(loaded.preflight);
+  return includePreflight
+    ? { sampling_sequence: { steps, loop_count }, pump_settings: { preflight } }
+    : { sampling_sequence: { steps, loop_count } };
 }
 
 export function useSamplingConfig(s: Snapshot) {
@@ -101,10 +207,10 @@ export function useSamplingConfig(s: Snapshot) {
     system === null ? null : JSON.stringify([system, s.connection]);
   const [loaded, setLoaded] = useState<{
     vessel: string;
-    sequence: Sequence;
+    payload: SamplingPayload;
   } | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [pending, setPending] = useState<Sequence | null>(null);
+  const [pending, setPending] = useState<SavePayload | null>(null);
   const [busy, setBusy] = useState<"read" | "save" | null>(null);
   const [notice, setNotice] = useState({ vessel, text: "", error: false });
   const ready = native && vessel !== null;
@@ -113,7 +219,7 @@ export function useSamplingConfig(s: Snapshot) {
   const dirty =
     draft !== null &&
     loaded !== null &&
-    JSON.stringify(draft) !== JSON.stringify(toDraft(loaded.sequence));
+    JSON.stringify(draft) !== JSON.stringify(toDraft(loaded.payload));
 
   function report(text = "", error = false) {
     setNotice({ vessel, text, error });
@@ -129,14 +235,27 @@ export function useSamplingConfig(s: Snapshot) {
 
   function acceptRead(
     target: string,
-    sequence: Sequence,
-    sent: Sequence | null,
+    payload: SamplingPayload,
+    sent: SavePayload | null,
     retain = false,
   ) {
-    setLoaded({ vessel: target, sequence });
+    setLoaded({ vessel: target, payload });
     setPending(null);
-    const verified = sent !== null && configJSON(sequence) === configJSON(sent);
-    if (!retain || verified) setDraft(toDraft(sequence));
+    const verified =
+      sent !== null &&
+      (sent.pump_settings
+        ? payload.hasPreflight &&
+          configJSON({
+            sampling_sequence: payload.sampling_sequence,
+            preflight: payload.preflight,
+          }) ===
+            configJSON({
+              sampling_sequence: sent.sampling_sequence,
+              preflight: sent.pump_settings.preflight,
+            })
+        : configJSON(payload.sampling_sequence) ===
+          configJSON(sent.sampling_sequence));
+    if (!retain || verified) setDraft(toDraft(payload));
     if (!sent) report("已读取船端配置");
     else if (verified) report("采样配置已保存并核对");
     else report("船端配置与草稿不同，草稿已保留", true);
@@ -147,10 +266,10 @@ export function useSamplingConfig(s: Snapshot) {
     setBusy("read");
     report();
     try {
-      const sequence = readSequence(await request("GET"));
+      const payload = readConfig(await request("GET"));
       acceptRead(
         vessel,
-        sequence,
+        payload,
         sameVessel ? pending : null,
         sameVessel && dirty,
       );
@@ -162,20 +281,21 @@ export function useSamplingConfig(s: Snapshot) {
   }
 
   async function save() {
-    if (vessel === null || !sameVessel || !draft || busy || pending) return;
-    let sequence: Sequence;
+    if (vessel === null || !sameVessel || !draft || !loaded || busy || pending)
+      return;
+    let body: SavePayload;
     try {
-      sequence = toSequence(draft);
+      body = toSaveBody(draft, loaded.payload);
     } catch (error) {
       report((error as Error).message, true);
       return;
     }
-    setPending(sequence);
+    setPending(body);
     setBusy("save");
     report();
     try {
-      await request("POST", { sampling_sequence: sequence });
-      acceptRead(vessel, readSequence(await request("GET")), sequence, true);
+      await request("POST", body);
+      acceptRead(vessel, readConfig(await request("GET")), body, true);
     } catch (error) {
       report(`保存结果待核对。请读取船端配置。 ${String(error)}`, true);
     } finally {
@@ -201,7 +321,7 @@ export function useSamplingConfig(s: Snapshot) {
     },
     discard() {
       if (!loaded) return;
-      setDraft(toDraft(loaded.sequence));
+      setDraft(toDraft(loaded.payload));
       report();
     },
   };
@@ -397,6 +517,54 @@ export default function SamplingConfiguration({
               />
               无限循环
             </label>
+          </div>
+          <div className="sampling-preflight">
+            <label className="ros-config-field">
+              油相泵轴
+              <select
+                value={draft.oilAxis}
+                onChange={(e) =>
+                  edit({ ...draft, oilAxis: e.target.value as Axis | "" })
+                }
+              >
+                <option value="">未选择</option>
+                {axes.map((axis) => (
+                  <option key={axis} value={axis}>
+                    {axis} 轴
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="ros-config-field">
+              油相间隔圈数
+              <input
+                type="number"
+                min="0"
+                max="10"
+                step="0.1"
+                title="0 圈跳过，支持 0.01 至 10 圈"
+                value={draft.separationTurns}
+                onChange={(e) =>
+                  edit({ ...draft, separationTurns: e.target.value })
+                }
+              />
+            </label>
+            <label className="ros-config-field">
+              油相间隔转速（RPM）
+              <input
+                type="number"
+                min="0.1"
+                max="20"
+                step="0.1"
+                value={draft.separationRpm}
+                onChange={(e) =>
+                  edit({ ...draft, separationRpm: e.target.value })
+                }
+              />
+            </label>
+            <span className="caption">
+              0 圈跳过；启动前由油相泵按设定圈数和转速运行
+            </span>
           </div>
           <div className="sampling-steps">
             <div className="sampling-step-list">

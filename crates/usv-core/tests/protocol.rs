@@ -891,3 +891,173 @@ fn malformed_saved_connection_can_be_replaced_without_disabling_control_storage(
         }
     );
 }
+
+fn ingest_payload_telemetry(e: &mut Engine, status: f64, now: u64) {
+    e.ingest(header(1), heartbeat(1), now);
+    e.ingest(header(191), heartbeat(191), now);
+    for (name, value) in [
+        ("USV_PROTO", 1.0),
+        ("USV_STAT", status),
+        ("USV_VLD", 1.0),
+        ("USV_BSET", 1.0),
+        ("USV_VOLT", 1.2),
+    ] {
+        e.telemetry.put(name, value, now, 191);
+    }
+    e.tick(now);
+}
+
+#[test]
+fn restart_during_running_sampling_resyncs_outputs_and_accepts_same_seq_replay() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    let id = send(&mut e, 31010, 100);
+    e.records[0].sent(100, "test");
+    ingest_event(&mut e, &id, "request", "accepted", 1, 120);
+    ingest_event(&mut e, &id, "progress", "", 2, 150);
+    drop(e);
+
+    let mut e = Engine::new(d.path());
+    assert_eq!(e.records[0].state, RequestState::Unknown);
+    assert!(e.safety.outputs_unknown);
+
+    ingest_payload_telemetry(&mut e, 1.0, 300);
+    assert!(!e.safety.outputs_unknown);
+    assert!(e.payload_gate(31012, 300).is_ok());
+    assert!(e.snapshot(300).navigation.manual);
+    assert!(e.payload_gate(31010, 300).is_err());
+
+    ingest_event(&mut e, &id, "progress", "", 2, 350);
+    assert_eq!(e.records[0].state, RequestState::Executing);
+
+    let ignored_before = e
+        .snapshot(350)
+        .diagnostics
+        .iter()
+        .filter(|d| d.kind == "usve1_ignored")
+        .count();
+    ingest_event(&mut e, &id, "progress", "", 2, 360);
+    let ignored_after = e
+        .snapshot(360)
+        .diagnostics
+        .iter()
+        .filter(|d| d.kind == "usve1_ignored")
+        .count();
+    assert_eq!(ignored_after, ignored_before + 1);
+
+    ingest_payload_telemetry(&mut e, 0.0, 400);
+    assert!(e.records[0].retired);
+    assert!(e.payload_gate(31010, 400).is_ok());
+}
+
+#[test]
+fn restart_before_idle_after_terminal_recovers_via_same_seq_terminal_replay() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    let id = send(&mut e, 31010, 100);
+    e.records[0].sent(100, "test");
+    ingest_event(&mut e, &id, "request", "accepted", 1, 120);
+    ingest_event(&mut e, &id, "terminal", "succeeded", 2, 150);
+    drop(e);
+
+    let mut e = Engine::new(d.path());
+    assert!(e.safety.outputs_unknown);
+    assert_eq!(e.records[0].state, RequestState::Unknown);
+    assert_eq!(e.records[0].end_status_seq, None);
+
+    ingest_payload_telemetry(&mut e, 0.0, 300);
+    assert!(e.safety.outputs_unknown);
+    assert!(!e.records[0].retired);
+
+    ingest_event(&mut e, &id, "terminal", "succeeded", 2, 350);
+    assert_eq!(e.records[0].state, RequestState::Succeeded);
+    assert!(e.records[0].end_status_seq.is_some());
+    assert!(!e.records[0].retired);
+
+    ingest_payload_telemetry(&mut e, 0.0, 400);
+    assert!(e.records[0].retired);
+    assert!(!e.safety.outputs_unknown);
+}
+
+#[test]
+fn unacknowledged_task_and_uncertain_ros_radio_and_cleanup_failed_stay_locked() {
+    let d1 = tempfile::tempdir().unwrap();
+    let mut e1 = prepared(d1.path());
+    send(&mut e1, 31010, 100);
+    e1.records[0].sent(100, "test");
+    e1.tick(5101);
+    assert_eq!(e1.records[0].state, RequestState::Unknown);
+    assert!(!e1.records[0].receipt);
+    assert!(e1.safety.outputs_unknown);
+    ingest_payload_telemetry(&mut e1, 1.0, 5200);
+    assert!(e1.safety.outputs_unknown);
+
+    let d2 = tempfile::tempdir().unwrap();
+    let mut e2 = prepared(d2.path());
+    let id2 = send(&mut e2, 31010, 100);
+    e2.records[0].sent(100, "test");
+    ingest_event(&mut e2, &id2, "request", "accepted", 1, 120);
+    drop(e2);
+    IdentityStore::open(&d2.path().join("identity.sqlite"))
+        .unwrap()
+        .set_meta("ros_radio_inflight", &true)
+        .unwrap();
+    let mut e2 = Engine::new(d2.path());
+    assert!(e2.safety.outputs_unknown);
+    ingest_payload_telemetry(&mut e2, 1.0, 300);
+    assert!(e2.safety.outputs_unknown);
+    ingest_event(&mut e2, &id2, "terminal", "succeeded", 2, 350);
+    ingest_payload_telemetry(&mut e2, 0.0, 400);
+    assert!(e2.records[0].retired);
+    assert!(e2.safety.outputs_unknown);
+    let stop2 = send(&mut e2, 31011, 410);
+    ingest_event(&mut e2, &stop2, "request", "accepted", 1, 420);
+    ingest_payload_telemetry(&mut e2, 0.0, 450);
+    assert!(!e2.safety.outputs_unknown);
+    drop(e2);
+    let e2_restarted = Engine::new(d2.path());
+    assert!(!e2_restarted.snapshot(0).safety.outputs_unknown);
+
+    let d3 = tempfile::tempdir().unwrap();
+    let mut e3 = prepared(d3.path());
+    let id3 = send(&mut e3, 31010, 100);
+    e3.records[0].sent(100, "test");
+    ingest_event(&mut e3, &id3, "request", "accepted", 1, 120);
+    ingest_payload_telemetry(&mut e3, 1.0, 150);
+    let r = e3.records.iter().find(|r| r.id == id3).unwrap();
+    let mut ev = event();
+    ev.command = r.command;
+    ev.request = r.request;
+    ev.session = r.session;
+    ev.seq = 2;
+    ev.phase = "terminal".into();
+    ev.outcome = "failed".into();
+    ev.attempt_id = "12345678123456781234567812345678".into();
+    ev.cleanup_failed = true;
+    let text = format!("USVE1:{}", serde_json::to_string(&ev).unwrap());
+    let mut data = [0u8; 50];
+    for (seq, chunk) in text.as_bytes().chunks(50).enumerate() {
+        data.fill(0);
+        data[..chunk.len()].copy_from_slice(chunk);
+        e3.ingest(
+            header(191),
+            MavMessage::STATUSTEXT(STATUSTEXT_DATA {
+                text: data.into(),
+                id: 99,
+                chunk_seq: seq as u8,
+                ..Default::default()
+            })
+            .into(),
+            200,
+        );
+    }
+    assert!(e3.safety.outputs_unknown);
+    ingest_payload_telemetry(&mut e3, 1.0, 220);
+    ingest_payload_telemetry(&mut e3, 0.0, 240);
+    assert!(!e3.records[0].retired);
+    assert!(e3.safety.outputs_unknown);
+    let stop3 = send(&mut e3, 31011, 300);
+    ingest_event(&mut e3, &stop3, "request", "accepted", 1, 310);
+    ingest_payload_telemetry(&mut e3, 0.0, 320);
+    assert!(!e3.safety.outputs_unknown);
+}

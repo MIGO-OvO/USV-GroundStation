@@ -176,6 +176,7 @@ pub struct Engine {
     was_payload_online: bool,
     error: Option<String>,
     full_stop_basis: Option<(String, u64)>,
+    ros_outputs_unknown: bool,
     streams_requested: bool,
     last_payload_read: Option<u64>,
     payload_link_recovery_requested: bool,
@@ -260,18 +261,22 @@ impl Engine {
             was_payload_online: false,
             error: None,
             full_stop_basis: None,
+            ros_outputs_unknown: false,
             streams_requested: false,
             last_payload_read: None,
             payload_link_recovery_requested: false,
             payload_read_cursor: 0,
         };
         if let Some(store) = &engine.store {
-            match store.meta::<bool>("ros_radio_inflight") {
-                Ok(true) => {
-                    engine.safety.outputs_unknown = true;
+            for key in ["ros_radio_inflight", "ros_outputs_unknown"] {
+                match store.meta::<bool>(key) {
+                    Ok(true) => {
+                        engine.ros_outputs_unknown = true;
+                        engine.safety.outputs_unknown = true;
+                    }
+                    Ok(_) => {}
+                    Err(e) => engine.identity_error = Some(e),
                 }
-                Ok(_) => {}
-                Err(e) => engine.identity_error = Some(e),
             }
         }
         if engine.config.is_some() {
@@ -387,6 +392,12 @@ impl Engine {
         for result in completed {
             if result.outputs && result.uncertain {
                 self.safety.outputs_unknown = true;
+                self.ros_outputs_unknown = true;
+                if let Some(store) = &self.store
+                    && let Err(e) = store.set_meta("ros_outputs_unknown", &true)
+                {
+                    self.identity_error = Some(e);
+                }
             }
             self.log(
                 now,
@@ -949,7 +960,9 @@ impl Engine {
                 }
                 self.safety.emergency_latched = false;
                 self.safety.outputs_unknown = false;
+                self.ros_outputs_unknown = false;
                 self.persist();
+                self.clear_ros_output_locks();
                 Ok(json!({"released":true}))
             }
             Intent::UploadMission { draft, confirmed } => {
@@ -1107,6 +1120,11 @@ impl Engine {
                                 {
                                     r.retired = true;
                                 }
+                            }
+                            if event.cleanup_failed
+                                && self.records.iter().any(|r| r.id == *id && !r.retired)
+                            {
+                                self.safety.outputs_unknown = true;
                             }
                             self.log(
                                 now,
@@ -1266,9 +1284,50 @@ impl Engine {
             }
         }
     }
+    fn clear_ros_output_locks(&mut self) {
+        let pending = self.ros_radio.outputs_pending();
+        if let Some(store) = &self.store {
+            if let Err(e) = store.set_meta("ros_outputs_unknown", &false) {
+                self.identity_error = Some(e);
+            }
+            if !pending && let Err(e) = store.set_meta("ros_radio_inflight", &false) {
+                self.identity_error = Some(e);
+            }
+        }
+    }
+    fn active_tasks_synchronized(&self, now: u64) -> bool {
+        if !self.telemetry.connected(now)
+            || !self.telemetry.payload_online(now)
+            || self.telemetry.get("USV_PROTO", now) != Some(1.0)
+        {
+            return false;
+        }
+        let Some(status) = self.telemetry.get("USV_STAT", now) else {
+            return false;
+        };
+        let mut saw_task = false;
+        for r in self
+            .records
+            .iter()
+            .filter(|r| !r.retired && payload::task_command(r.command))
+        {
+            saw_task = true;
+            if r.cleanup_failed
+                || Some(r.target_system) != self.telemetry.system_id
+                || !r.receipt
+                || !r.observed_running
+                || !payload::task_running_status(r.command, status)
+            {
+                return false;
+            }
+        }
+        saw_task
+    }
     fn sync(&mut self, now: u64) {
         let before = self.records.iter().filter(|r| r.retired).count();
         payload::sync_tasks(&mut self.records, &self.telemetry, now, &self.clock_id);
+        let mut persist = false;
+        let mut clear_ros_locks = false;
         if let Some((_, seq)) = &self.full_stop_basis
             && self.telemetry.seq("USV_STAT") > *seq
             && self
@@ -1277,8 +1336,10 @@ impl Engine {
                 .is_some_and(|s| [0.0, 3.0, 9.0, 12.0, 13.0].contains(&s))
         {
             self.safety.outputs_unknown = false;
+            self.ros_outputs_unknown = false;
             self.full_stop_basis = None;
-            self.persist();
+            persist = true;
+            clear_ros_locks = true;
         }
         for r in &mut self.flight {
             if (r.state == "sent" || r.state == "unknown")
@@ -1299,6 +1360,7 @@ impl Engine {
         }
         if self.records.iter().filter(|r| r.retired).count() != before {
             if !self.safety.emergency_latched
+                && !self.ros_outputs_unknown
                 && !self
                     .records
                     .iter()
@@ -1306,7 +1368,21 @@ impl Engine {
             {
                 self.safety.outputs_unknown = false;
             }
+            persist = true;
+        }
+        if self.safety.outputs_unknown
+            && !self.safety.emergency_latched
+            && !self.ros_outputs_unknown
+            && self.active_tasks_synchronized(now)
+        {
+            self.safety.outputs_unknown = false;
+            persist = true;
+        }
+        if persist {
             self.persist();
+        }
+        if clear_ros_locks {
+            self.clear_ros_output_locks();
         }
     }
     pub fn lose_link(&mut self, now: u64, reason: &str) {

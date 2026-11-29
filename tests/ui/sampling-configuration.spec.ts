@@ -28,6 +28,15 @@ for (const width of [1280, 600]) {
           { name: "冲洗", interval: 500 },
         ],
       };
+      let preflight: {
+        oil_axis: "X" | "Y" | "Z" | "A" | null;
+        separation_turns: number;
+        separation_rpm: number;
+      } = {
+        oil_axis: null,
+        separation_turns: 0,
+        separation_rpm: 5,
+      };
       let loseReceipt = false;
       let emit: (snapshot: unknown) => void;
       Object.assign(window, {
@@ -61,15 +70,22 @@ for (const width of [1280, 600]) {
             const request = args.request as {
               path: string;
               method: string;
-              body: { sampling_sequence: typeof sequence };
+              body: {
+                sampling_sequence: typeof sequence;
+                pump_settings?: { preflight?: typeof preflight };
+              };
             };
             if (request.path !== "/api/config") return { data: {} };
             if (request.method === "GET")
               return {
                 sampling_sequence: structuredClone(sequence),
+                pump_settings: { preflight: structuredClone(preflight) },
                 hardware: { enabled: true },
               };
             sequence = structuredClone(request.body.sampling_sequence);
+            if (request.body.pump_settings?.preflight) {
+              preflight = structuredClone(request.body.pump_settings.preflight);
+            }
             if (loseReceipt) {
               loseReceipt = false;
               throw new Error("数传连接已断开");
@@ -124,6 +140,7 @@ for (const width of [1280, 600]) {
     await expect(save).toBeDisabled();
     await read.click();
     await expect(config.getByLabel("循环次数")).toHaveValue("1");
+    await expect(config.getByLabel("油相间隔圈数")).toHaveValue("0");
     await config.getByLabel("循环次数").fill("2.5");
     await save.click();
     await expect(config.getByRole("alert")).toHaveText("循环次数须为正整数");
@@ -131,6 +148,16 @@ for (const width of [1280, 600]) {
       (await configCalls()).map(({ args }) => args.request?.method),
     ).toEqual(["GET"]);
     await config.getByLabel("循环次数").fill("3");
+    await config.getByLabel("油相间隔圈数").fill("1.5");
+    await save.click();
+    await expect(config.getByRole("alert")).toHaveText(
+      "启用油相间隔前请先选择油相泵轴",
+    );
+    expect(
+      (await configCalls()).map(({ args }) => args.request?.method),
+    ).toEqual(["GET"]);
+    await config.getByLabel("油相泵轴").selectOption("X");
+    await config.getByLabel("油相间隔转速（RPM）").fill("6");
     const pump = config.getByRole("group", { name: "A 轴" });
     await pump.getByLabel("方向").selectOption("B");
     await pump.getByLabel("转速（RPM）").fill("8");
@@ -171,6 +198,13 @@ for (const width of [1280, 600]) {
             A: { enable: "E", direction: "B", speed: "8", angle: "720" },
           },
         ],
+      },
+      pump_settings: {
+        preflight: {
+          oil_axis: "X",
+          separation_turns: 1.5,
+          separation_rpm: 6,
+        },
       },
     });
 

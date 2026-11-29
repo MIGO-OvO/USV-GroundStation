@@ -3,7 +3,8 @@
   gap: 10px;
 }
 .sampling-config-actions,
-.sampling-loop {
+.sampling-loop,
+.sampling-preflight {
   display: flex;
   align-items: end;
   flex-wrap: wrap;
@@ -18,11 +19,22 @@
   margin: 16px 0 0;
   padding: 0;
 }
-.sampling-loop {
+.sampling-loop,
+.sampling-preflight {
   gap: 16px;
   margin-bottom: 16px;
 }
-.sampling-loop input[type="number"] {
+.sampling-preflight {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.sampling-preflight .caption {
+  margin: 0;
+  align-self: center;
+}
+.sampling-loop input[type="number"],
+.sampling-preflight input[type="number"],
+.sampling-preflight select {
   width: 9rem;
 }
 .sampling-loop .checkbox {

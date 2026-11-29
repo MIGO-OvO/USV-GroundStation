@@ -688,8 +688,15 @@ small {
   display: flex;
   gap: 20px;
 }
-.safety-banner > button {
+.safety-banner > button,
+.safety-actions {
   margin-left: auto;
+}
+.safety-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .evidence {
   display: flex;
@@ -1286,8 +1293,54 @@ small {
   background: var(--panel);
   border-left: 1px solid var(--line);
   padding: 18px 16px;
-  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   min-width: 0;
+}
+.planner-heading {
+  min-height: 0;
+  padding: 12px 28px;
+}
+.planner-toolbar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.planner-toolbar-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.planner-toolbar-group + .planner-toolbar-group {
+  padding-left: 14px;
+  border-left: 1px solid var(--line);
+}
+.planner-draft-tools {
+  margin-left: auto;
+}
+.planner-toolbar-group button {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+.planner-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--panel-alt);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.planner-sync-pill progress {
+  width: 72px;
+  height: 5px;
 }
 .plan-editor .section-heading h2 {
   font-size: 14px;
@@ -1317,8 +1370,10 @@ td small {
   font-size: 10px;
 }
 .table-scroll {
+  flex: 1;
   overflow: auto;
   min-width: 0;
+  min-height: 0;
 }
 .waypoint-table th,
 .waypoint-table td {
@@ -1393,61 +1448,10 @@ td small {
   color: var(--muted);
   font-size: 12px;
 }
-.plan-action-group {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.transfer-status {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 0 0 10px;
-}
-.plan-execution-group {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--line);
-}
-.plan-group-label {
-  display: block;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-  margin-bottom: 8px;
-}
-.transfer-status > div {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.transfer-status strong {
-  font-size: 13px;
-  font-weight: 500;
-}
-.transfer-status span {
-  font-size: 11px;
-  line-height: 1.7;
-  color: var(--muted);
-}
 progress {
   width: 100%;
   height: 5px;
   accent-color: var(--accent);
-}
-.plan-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-.plan-actions button,
-.navigation-row button {
-  font-size: 12px;
-  padding: 7px 9px;
-}
-.navigation-row {
-  flex-wrap: wrap;
-  margin: 14px 0;
 }
 .sampling-scroll,
 .diagnostics-scroll,
@@ -2196,6 +2200,16 @@ pre {
     grid-template-columns: minmax(0, 1fr) 400px;
     margin: 0 24px 24px;
   }
+  .planner-heading {
+    padding: 12px 24px;
+  }
+  .planner-toolbar-group + .planner-toolbar-group {
+    padding-left: 0;
+    border-left: 0;
+  }
+  .planner-draft-tools {
+    margin-left: 0;
+  }
   .sampling-top {
     grid-template-columns: minmax(0, 1fr) 280px;
   }
@@ -2502,6 +2516,13 @@ pre {
   .planner-content {
     margin: 0 16px 20px;
   }
+  .planner-heading {
+    padding: 10px 16px;
+  }
+  .planner-toolbar-group button {
+    font-size: 11px;
+    padding: 5px 8px;
+  }
   .sampling-instruments {
     padding: 0 14px;
   }
@@ -2561,7 +2582,8 @@ pre {
   .safety-banner {
     padding: 10px 16px;
   }
-  .safety-banner > button {
+  .safety-banner > button,
+  .safety-actions {
     margin-left: 0;
   }
   .safety-title > span {
