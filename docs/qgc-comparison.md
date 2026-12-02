@@ -24,7 +24,7 @@
 | Windows 桌面包 | Tauri / NSIS | 真实 x64 构建和 WebView2 IPC smoke |
 | Android 平板 | 保留 Tauri ARM64 适配 | 本轮暂停构建与发布，新界面未在 Android 验证 |
 | 飞控 USB 串口识别、固件刷写 | Windows PnP、Rust PX4 串口引导协议 | v0.1.4 支持插拔发现，本地 APJ/PX4 与官方 ArduRover 稳定版 |
-| 完整参数树 | 原 QGC | 继续使用 QGC 维护 |
+| 完整参数树 | 飞控参数面板 | Rust `params` 支持常用参数热改、`PARAM_REQUEST_LIST` 全量同步、按名读写、`.param` 导出对比与回读校验 |
 | PX4、多机型、视频、语音 | 不进入首版 | 按用户范围排除 |
 
 ROS 自动化、泵 PID、分光采集、归零、补偿、油相分隔和数据存储继续由现有 Jetson/ESP32 执行。地面站不重写执行器，也不以普通 ACK 或遥测变化替代关联完成证据。

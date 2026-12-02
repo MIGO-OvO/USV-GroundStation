@@ -52,6 +52,16 @@ fn station_snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
 }
 
 #[tauri::command]
+async fn station_params(
+    state: State<'_, AppState>,
+) -> Result<Vec<usv_core::params::ParamEntry>, String> {
+    let station = state.station.clone();
+    tauri::async_runtime::spawn_blocking(move || station.params())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn station_intent(
     state: State<'_, AppState>,
     intent: Intent,
@@ -349,6 +359,7 @@ pub fn run() {
             #[cfg(windows)]
             firmware::firmware_flash,
             station_snapshot,
+            station_params,
             station_intent,
             station_subscribe,
             station_unsubscribe,

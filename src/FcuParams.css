@@ -1,0 +1,293 @@
+.fcu-params {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fcu-params-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.fcu-params-head h2 {
+  margin: 0;
+}
+
+.fcu-params-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fcu-params-progress {
+  width: 100%;
+  height: 2px;
+  appearance: none;
+  border: 0;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.fcu-params-progress::-webkit-progress-bar {
+  background: var(--line);
+}
+
+.fcu-params-progress::-webkit-progress-value {
+  background: var(--info);
+}
+
+.fcu-params-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--line));
+  border-radius: 6px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.fcu-write-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.fcu-write-latest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 12px;
+}
+
+.fcu-write-latest code,
+.fcu-param-code {
+  font-family: Consolas, monospace;
+  font-size: 11px;
+}
+
+.fcu-write-history summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.fcu-write-history ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.fcu-write-history li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.fcu-params-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.fcu-quick-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.fcu-quick-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fcu-quick-group h3 {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0;
+}
+
+.fcu-quick-list {
+  border-top: 1px solid var(--line);
+}
+
+.fcu-quick-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.35fr) minmax(110px, 0.5fr) minmax(240px, 1.2fr) auto;
+  gap: 12px 16px;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.fcu-quick-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fcu-quick-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fcu-quick-title strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fcu-param-type {
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 1px 5px;
+  background: var(--panel-alt);
+}
+
+.fcu-quick-current {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fcu-quick-current > span:first-child {
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.fcu-quick-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fcu-quick-input input,
+.fcu-quick-input select {
+  width: 100%;
+  min-width: 0;
+}
+
+.fcu-param-unit {
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.fcu-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fcu-all-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.fcu-all-search {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.fcu-all-prefix {
+  min-width: 128px;
+}
+
+.fcu-params-table-wrap {
+  max-height: 460px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.fcu-params-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--line);
+}
+
+.fcu-params-table tbody td {
+  padding: 8px 10px;
+}
+
+.fcu-params-table tr.dirty td {
+  background: var(--info-soft);
+}
+
+.fcu-table-input {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 160px;
+}
+
+.fcu-table-input input,
+.fcu-table-input select {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+.fcu-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fcu-row-actions button {
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.fcu-all-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+@media (max-width: 960px) {
+  .fcu-quick-row {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+}

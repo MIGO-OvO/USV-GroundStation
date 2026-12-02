@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { Cable, Cpu, Wifi, Server, Save, Map, RefreshCw } from "lucide-react";
+import {
+  Cable,
+  Cpu,
+  Wifi,
+  Server,
+  Save,
+  Map,
+  RefreshCw,
+  SlidersHorizontal,
+} from "lucide-react";
 import { version } from "../package.json";
 import type {
   Snapshot,
@@ -10,6 +19,7 @@ import type {
 } from "./types";
 import { call, useRos, unpack, native, android, object } from "./backend";
 import DataCenter from "./DataCenter";
+import FcuParams from "./FcuParams";
 import FirmwareDialog from "./FirmwareDialog";
 import RosControls from "./RosControls";
 import RosConfigEditor, { isConfig, useConfigDraft } from "./RosConfigEditor";
@@ -174,6 +184,9 @@ export default function Settings({
         <div className="quick-jump-pills" aria-label="设置分区跳转">
           <button type="button" className="jump-pill" onClick={() => jumpTo("settings-flight")}>
             飞控连接
+          </button>
+          <button type="button" className="jump-pill" onClick={() => jumpTo("settings-fcu-params")}>
+            飞控参数
           </button>
           <button type="button" className="jump-pill" onClick={() => jumpTo("settings-ros")}>
             ROS 与参数
@@ -365,6 +378,10 @@ export default function Settings({
                 固件刷写
               </button>
             )}
+            <button type="button" onClick={() => jumpTo("settings-fcu-params")}>
+              <SlidersHorizontal size={16} />
+              飞控参数
+            </button>
             <span className="caption">GCS 254 / 190 · MAVLink 2</span>
           </div>
           {s.error && <p className="inline-error">{s.error}</p>}
@@ -632,6 +649,7 @@ export default function Settings({
             </div>
           </dl>
         </section>
+        <FcuParams s={s} send={send} notify={notify} />
         <DataCenter preferences={preferences} notify={notify} />
       </div>
       {firmwareOpen && (

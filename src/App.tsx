@@ -498,7 +498,13 @@ export default function App() {
           ? failures.join("；")
           : intent.type === "connect"
             ? "正在连接，等待飞控心跳"
-            : "操作已提交，等待设备回执",
+            : intent.type === "sync_params"
+              ? "已请求同步飞控参数"
+              : intent.type === "read_params"
+                ? "已请求读取飞控参数"
+                : intent.type === "set_param"
+                  ? "参数写入已提交，等待飞控回读"
+                  : "操作已提交，等待设备回执",
         failures.length > 0,
       );
     } catch (e) {

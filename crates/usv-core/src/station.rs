@@ -3,6 +3,7 @@ use crate::{
     diagnostics::{Diagnostic, Journal, unix_ms},
     identity::IdentityStore,
     mission::{MissionDraft, MissionManager, MissionSnapshot},
+    params::{ParamEntry, ParamEvent, ParamManager, ParamPacket, ParamSummary, ParamTagKind},
     payload::{self, PayloadEvent, Reassembler, RequestRecord, RequestState},
     ros_radio,
     telemetry::Telemetry,
@@ -58,6 +59,15 @@ pub enum Intent {
     },
     DownloadMission,
     StopMission {
+        confirmed: bool,
+    },
+    SyncParams,
+    ReadParams {
+        names: Vec<String>,
+    },
+    SetParam {
+        name: String,
+        value: f64,
         confirmed: bool,
     },
 }
@@ -125,6 +135,7 @@ pub struct Snapshot {
     pub actions: Vec<Action>,
     pub navigation: NavigationActions,
     pub mission: MissionSnapshot,
+    pub params: ParamSummary,
     pub diagnostics: Vec<Diagnostic>,
     pub rejected_frames: u64,
 }
@@ -135,6 +146,9 @@ enum Tag {
     Payload(String),
     Flight(String),
     Mission,
+    ParamList,
+    ParamRead(String),
+    ParamSet(String),
     Heartbeat,
     PayloadRead,
     Setup(u32),
@@ -155,6 +169,7 @@ pub struct Engine {
     pub records: Vec<RequestRecord>,
     pub safety: SafetyState,
     pub mission: MissionManager,
+    pub params: ParamManager,
     pub flight: Vec<FlightRequest>,
     pub clock_id: String,
     store: Option<IdentityStore>,
@@ -240,6 +255,7 @@ impl Engine {
             records,
             safety,
             mission: MissionManager::default(),
+            params: ParamManager::default(),
             flight: vec![],
             clock_id,
             store,
@@ -856,6 +872,7 @@ impl Engine {
             }
             Intent::Disconnect => {
                 self.lose_link(now, "操作员断开连接");
+                self.params.reset();
                 self.config = None;
                 Ok(json!({"disconnected":true}))
             }
@@ -1016,7 +1033,92 @@ impl Engine {
                 let payload = self.create_payload(31011, [0.0, 0.0], now);
                 Ok(json!({"navigation":navigation,"payload":payload}))
             }
+            Intent::SyncParams => {
+                if !self.telemetry.connected(now) {
+                    return Err("等待飞控心跳后同步参数".into());
+                }
+                let system = self.telemetry.system_id.ok_or("未识别飞控")?;
+                let packets = self.params.start_sync(system, now)?;
+                self.enqueue_param_packets(packets, now)?;
+                Ok(json!({"syncing":true}))
+            }
+            Intent::ReadParams { names } => {
+                if !self.telemetry.connected(now) {
+                    return Err("等待飞控心跳后读取参数".into());
+                }
+                let system = self.telemetry.system_id.ok_or("未识别飞控")?;
+                let packets = self.params.request_reads(&names, system, now)?;
+                self.enqueue_param_packets(packets, now)?;
+                Ok(json!({"reading":names.len()}))
+            }
+            Intent::SetParam {
+                name,
+                value,
+                confirmed,
+            } => {
+                if !confirmed {
+                    return Err("操作员尚未确认参数修改".into());
+                }
+                if !self.telemetry.connected(now) {
+                    return Err("等待飞控心跳后修改参数".into());
+                }
+                let system = self.telemetry.system_id.ok_or("未识别飞控")?;
+                let (record, packets) = self.params.start_set(&name, value, system, now)?;
+                self.enqueue_param_packets(packets, now)?;
+                self.log(
+                    now,
+                    "param_set",
+                    "tx",
+                    None,
+                    None,
+                    None,
+                    json!({
+                        "id": record.id,
+                        "name": record.name,
+                        "old_value": record.old_value,
+                        "target_value": record.target_value,
+                        "param_type": record.param_type,
+                    }),
+                );
+                Ok(json!({"write":record}))
+            }
         }
+    }
+    fn enqueue_param_packets(&mut self, packets: Vec<ParamPacket>, now: u64) -> Result<()> {
+        for packet in packets {
+            let tag = match packet.tag_kind {
+                ParamTagKind::List => Tag::ParamList,
+                ParamTagKind::Read(key) => Tag::ParamRead(key),
+                ParamTagKind::Set(key) => Tag::ParamSet(key),
+            };
+            self.enqueue(packet.message, tag, now, false)?;
+        }
+        Ok(())
+    }
+    fn log_param_event(&mut self, event: ParamEvent, now: u64) {
+        let (kind, record) = match event {
+            ParamEvent::WriteConfirmed(r) => ("param_confirmed", r),
+            ParamEvent::WriteRejected(r) => ("param_rejected", r),
+            ParamEvent::WriteUnknown(r) => ("param_unknown", r),
+        };
+        self.log(
+            now,
+            kind,
+            "local",
+            None,
+            None,
+            None,
+            json!({
+                "id": record.id,
+                "name": record.name,
+                "old_value": record.old_value,
+                "target_value": record.target_value,
+                "actual_value": record.actual_value,
+                "param_type": record.param_type,
+                "state": record.state,
+                "detail": record.detail,
+            }),
+        );
     }
     fn can_verify_stop(&self, now: u64) -> bool {
         self.telemetry.connected(now)
@@ -1235,6 +1337,16 @@ impl Engine {
             }
         }
         if header.component_id == 1 {
+            if self
+                .params
+                .system_id()
+                .is_some_and(|prev| prev != header.system_id as u8)
+            {
+                self.params.reset();
+            }
+            if let Some(event) = self.params.on_message(&message, now) {
+                self.log_param_event(event, now);
+            }
             match self.mission.on_message(&message, now) {
                 Ok(messages) => {
                     for m in messages {
@@ -1424,6 +1536,9 @@ impl Engine {
         }
         self.telemetry.reset_link();
         self.mission.abort("连接中断，任务传输未验证");
+        if let Some(event) = self.params.on_link_lost(now, reason) {
+            self.log_param_event(event, now);
+        }
         self.error = Some(reason.into());
         self.reconnect_at = now + 2000;
         self.was_connected = false;
@@ -1545,6 +1660,13 @@ impl Engine {
         }
         for message in self.mission.tick(now) {
             let _ = self.enqueue(message, Tag::Mission, now, false);
+        }
+        if self.telemetry.connected(now) {
+            let (param_packets, param_events) = self.params.tick(now);
+            let _ = self.enqueue_param_packets(param_packets, now);
+            for event in param_events {
+                self.log_param_event(event, now);
+            }
         }
         self.queue.retain(|p| {
             p.offset > 0
@@ -1815,6 +1937,7 @@ impl Engine {
                 verify_stop: self.can_verify_stop(now),
             },
             mission: self.mission.snapshot.clone(),
+            params: self.params.summary(),
             diagnostics: self
                 .journal
                 .records
@@ -1837,6 +1960,7 @@ enum Operation {
     ),
     Intent(Intent, mpsc::Sender<Result<serde_json::Value>>),
     ReserveFirmware(Weak<()>, mpsc::Sender<Result<()>>),
+    Params(mpsc::Sender<Result<Vec<ParamEntry>>>),
     Export(Option<serde_json::Value>, mpsc::Sender<Result<Vec<u8>>>),
 }
 #[derive(Clone)]
@@ -1898,6 +2022,9 @@ impl Station {
                             Ok(Operation::Export(ros, reply)) => {
                                 let s = engine.snapshot(now);
                                 let _ = reply.send(engine.journal.export(&s, ros.as_ref()));
+                            }
+                            Ok(Operation::Params(reply)) => {
+                                let _ = reply.send(Ok(engine.params.all_items()));
                             }
                             Err(mpsc::TryRecvError::Empty) => break,
                             Err(mpsc::TryRecvError::Disconnected) => {
@@ -1970,6 +2097,14 @@ impl Station {
             .send(Operation::Export(ros, tx))
             .map_err(|e| e.to_string())?;
         rx.recv_timeout(Duration::from_secs(10))
+            .map_err(|e| e.to_string())?
+    }
+    pub fn params(&self) -> Result<Vec<ParamEntry>> {
+        let (tx, rx) = mpsc::channel();
+        self.sender
+            .send(Operation::Params(tx))
+            .map_err(|e| e.to_string())?;
+        rx.recv_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string())?
     }
 }

@@ -169,6 +169,38 @@ export interface NavigationActions {
   upload: boolean;
   verify_stop: boolean;
 }
+export interface ParamEntry {
+  name: string;
+  value: number;
+  param_type: string;
+  index: number | null;
+  updated_ms: number;
+}
+export interface ParamWriteRecord {
+  id: string;
+  name: string;
+  old_value: number | null;
+  target_value: number;
+  actual_value: number | null;
+  param_type: string;
+  state: "sending" | "confirmed" | "rejected" | "unknown";
+  detail: string;
+  created_ms: number;
+  updated_ms: number;
+}
+export interface ParamSummary {
+  state: "idle" | "syncing" | "ready" | "partial" | "error";
+  detail: string;
+  received: number;
+  total: number;
+  revision: number;
+  stale: boolean;
+  system_id: number | null;
+  quick: ParamEntry[];
+  missing_quick: string[];
+  pending_write: ParamWriteRecord | null;
+  recent_writes: ParamWriteRecord[];
+}
 export interface Snapshot {
   now_ms: number;
   unix_ms: number;
@@ -188,6 +220,7 @@ export interface Snapshot {
   actions: Action[];
   navigation: NavigationActions;
   mission: MissionSnapshot;
+  params: ParamSummary;
   diagnostics: Diagnostic[];
   rejected_frames: number;
 }
@@ -208,7 +241,10 @@ export type Intent =
   | { type: "verify_stop"; onsite_confirmed: boolean }
   | { type: "upload_mission"; draft: MissionDraft; confirmed: boolean }
   | { type: "download_mission" }
-  | { type: "stop_mission"; confirmed: boolean };
+  | { type: "stop_mission"; confirmed: boolean }
+  | { type: "sync_params" }
+  | { type: "read_params"; names: string[] }
+  | { type: "set_param"; name: string; value: number; confirmed: boolean };
 export interface Preferences {
   rosUrl: string;
   mapStyle: string;

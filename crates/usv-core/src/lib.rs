@@ -4,6 +4,7 @@ pub mod firmware;
 pub mod identity;
 pub mod maps;
 pub mod mission;
+pub mod params;
 pub mod payload;
 pub mod ros;
 pub mod ros_radio;
