@@ -16,6 +16,7 @@ pub const QUICK_PARAM_NAMES: &[&str] = &[
     "WP_RADIUS",
     "FRAME_CLASS",
     "MOT_THR_MIN",
+    "MOT_THR_MAX",
     "ATC_SPEED_P",
     "ATC_STR_RAT_P",
 ];

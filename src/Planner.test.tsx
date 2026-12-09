@@ -217,4 +217,37 @@ describe("Planner waypoint editor", () => {
     fireEvent.click(screen.getByRole("button", { name: /航点明细/ }));
     expect(screen.queryByRole("checkbox", { name: /采样/ })).toBeNull();
   });
+
+  it("supports mission target speed ratio presets, direct m/s input, and restoring FCU default", () => {
+    const { onDraftChange } = renderPlanner({
+      version: 1,
+      kind: "underway_survey",
+      waypoints: [
+        {
+          lat: 25.314,
+          lon: 110.42,
+          altitude: 0,
+          sample: false,
+          timeout_s: 1800,
+        },
+      ],
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "50%" }));
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ speed_mps: 0.6 }),
+    );
+    expect(screen.getByRole("spinbutton", { name: "任务目标航速（m/s）" })).toHaveValue(0.6);
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "任务目标航速（m/s）" }), {
+      target: { value: "0.95" },
+    });
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ speed_mps: 0.95 }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
+    const lastCall = onDraftChange.mock.calls.at(-1)?.[0] as MissionDraft;
+    expect(lastCall.speed_mps).toBeUndefined();
+  });
 });

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { field, parseMission } from "./format";
+import {
+  DEFAULT_NOMINAL_FULL_SPEED_MPS,
+  estimateThrottlePercent,
+  field,
+  parseMission,
+  ratioFromSpeed,
+  resolveReferenceSpeedMps,
+  speedFromRatio,
+} from "./format";
 import { emptySnapshot } from "./backend";
 
 describe("device data boundaries", () => {
@@ -78,5 +86,37 @@ describe("device data boundaries", () => {
         }),
       ),
     ).toThrow("连续走航");
+  });
+
+  it("computes 1.2 m/s nominal speed ratios, throttle estimates, and mission speed_mps roundtrips", () => {
+    expect(DEFAULT_NOMINAL_FULL_SPEED_MPS).toBe(1.2);
+    expect(resolveReferenceSpeedMps(undefined, undefined)).toBe(1.2);
+    expect(resolveReferenceSpeedMps(0, undefined)).toBe(1.2);
+    expect(resolveReferenceSpeedMps(1.5, 1.2)).toBe(1.5);
+    expect(speedFromRatio(50, 1.2)).toBe(0.6);
+    expect(speedFromRatio(70, 1.2)).toBe(0.84);
+    expect(ratioFromSpeed(0.6, 1.2)).toBe(50);
+    expect(estimateThrottlePercent(0.6, 1.2, 60)).toBe(30);
+    expect(estimateThrottlePercent(0.6, 0, 60)).toBeNull();
+
+    const withSpeed = {
+      version: 1 as const,
+      kind: "navigation" as const,
+      speed_mps: 0.72,
+      waypoints: [
+        {
+          lat: 25.31,
+          lon: 110.41,
+          altitude: 0,
+          sample: false,
+          timeout_s: 1800,
+          speed_mps: 0.85,
+        },
+      ],
+    };
+    expect(parseMission(JSON.stringify(withSpeed))).toEqual(withSpeed);
+    expect(() =>
+      parseMission(JSON.stringify({ ...withSpeed, speed_mps: 0.01 })),
+    ).toThrow("任务目标航速");
   });
 });

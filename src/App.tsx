@@ -28,12 +28,16 @@ import type {
 import { useStation, native, android, object, call } from "./backend";
 import { useSamplingConfig } from "./SamplingConfiguration";
 import {
+  SPEED_RATIO_PRESETS,
   effectiveMissionKind,
   field,
   missionKindLabel,
   modes,
   statuses,
   number,
+  ratioFromSpeed,
+  resolveReferenceSpeedMps,
+  speedFromRatio,
   stateText,
   parseMission,
 } from "./format";
@@ -157,6 +161,18 @@ function Cockpit({
   const activeKind = effectiveMissionKind(activeDraft);
   const missionName =
     s.mission.draft?.name || draft.name || "未命名任务";
+  const wpSpeed = s.params.quick.find((p) => p.name === "WP_SPEED")?.value;
+  const cruiseSpeed = s.params.quick.find((p) => p.name === "CRUISE_SPEED")?.value;
+  const referenceSpeed = resolveReferenceSpeedMps(wpSpeed, cruiseSpeed);
+  const missionSpeedMps = activeDraft.speed_mps ?? null;
+  const [liveSpeedMps, setLiveSpeedMps] = useState<number>(
+    () => missionSpeedMps ?? speedFromRatio(50, referenceSpeed),
+  );
+  useEffect(() => {
+    if (missionSpeedMps !== null) {
+      setLiveSpeedMps(missionSpeedMps);
+    }
+  }, [missionSpeedMps]);
   const inAutoSurvey = mode === 10 && s.payload_online && status === 14;
   const spectroReady =
     s.payload_online &&
@@ -315,6 +331,11 @@ function Cockpit({
               {draft.waypoints.length > 0 && (
                 <span className="caption">
                   {draft.waypoints.length} 航点
+                </span>
+              )}
+              {missionSpeedMps !== null && (
+                <span className="caption">
+                  {missionSpeedMps.toFixed(2)} m/s ({ratioFromSpeed(missionSpeedMps, referenceSpeed)}%)
                 </span>
               )}
             </div>
@@ -498,13 +519,90 @@ function Cockpit({
               s.navigation.auto_reason && (
                 <p className="caption ops-hint">{s.navigation.auto_reason}</p>
               )}
+            <div className="cockpit-speed-control" aria-label="在线航速调节">
+              <div className="cockpit-speed-head">
+                <span>在线目标航速</span>
+                <small className="muted">
+                  {ratioFromSpeed(liveSpeedMps, referenceSpeed)}% · 参考满速{" "}
+                  {referenceSpeed.toFixed(2)} m/s
+                </small>
+              </div>
+              <div className="cockpit-speed-row">
+                <div
+                  className="speed-ratio-chips"
+                  role="group"
+                  aria-label="在线航速比例"
+                >
+                  {SPEED_RATIO_PRESETS.map((pct) => {
+                    const presetMps = speedFromRatio(pct, referenceSpeed);
+                    const active = Math.abs(liveSpeedMps - presetMps) < 0.015;
+                    return (
+                      <button
+                        key={pct}
+                        type="button"
+                        className={active ? "active" : ""}
+                        aria-pressed={active}
+                        disabled={!s.navigation.change_speed}
+                        onClick={() => setLiveSpeedMps(presetMps)}
+                      >
+                        {pct}%
+                      </button>
+                    );
+                  })}
+                </div>
+                <label className="speed-number-field">
+                  <input
+                    aria-label="在线目标航速（m/s）"
+                    type="number"
+                    min={0.1}
+                    max={3.0}
+                    step={0.05}
+                    disabled={!s.navigation.change_speed}
+                    value={Number(liveSpeedMps.toFixed(2))}
+                    onChange={(e) => {
+                      const val = e.target.valueAsNumber;
+                      if (Number.isFinite(val) && val >= 0.05 && val <= 20) {
+                        setLiveSpeedMps(Math.round(val * 100) / 100);
+                      }
+                    }}
+                  />
+                  <span>m/s</span>
+                </label>
+                <button
+                  type="button"
+                  className="apply-speed-button"
+                  disabled={!s.navigation.change_speed}
+                  title={
+                    s.navigation.change_speed
+                      ? "立即向飞控下发 MAV_CMD_DO_CHANGE_SPEED (178)"
+                      : "仅在 AUTO / LOITER / RTL / SMART_RTL / GUIDED 模式下可在线调速"
+                  }
+                  onClick={() =>
+                    void send(
+                      {
+                        type: "set_speed",
+                        speed_mps: liveSpeedMps,
+                        confirmed: true,
+                      },
+                      `将无人船 ${s.telemetry.system_id} 当前运行航速调整为 ${liveSpeedMps.toFixed(2)} m/s（约 ${ratioFromSpeed(liveSpeedMps, referenceSpeed)}%）。`,
+                    )
+                  }
+                >
+                  应用航速
+                </button>
+              </div>
+            </div>
             {latest && (
               <p
                 className={`flight-feedback ${latest.state === "unknown" ? "warning-text" : ""}`}
               >
                 {latest.name}：{stateText[latest.state] ?? latest.state}
                 {latest.ack_result != null && (
-                  <small>标准 ACK {latest.ack_result}；状态单独确认</small>
+                  <small>
+                    {latest.command === 178
+                      ? `标准 ACK ${latest.ack_result}`
+                      : `标准 ACK ${latest.ack_result}；状态单独确认`}
+                  </small>
                 )}
               </p>
             )}
@@ -665,7 +763,9 @@ export default function App() {
                 ? "已请求读取飞控参数"
                 : intent.type === "set_param"
                   ? "参数写入已提交，等待飞控回读"
-                  : "操作已提交，等待设备回执",
+                  : intent.type === "set_speed"
+                    ? "在线调速命令已提交，等待飞控确认"
+                    : "操作已提交，等待设备回执",
         failures.length > 0,
       );
     } catch (e) {

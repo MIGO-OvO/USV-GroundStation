@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SAMPLE_TIMEOUT_S: u16 = 1800;
 pub const MAX_SAMPLE_TIMEOUT_S: u16 = 2048;
+pub const MIN_MISSION_SPEED_MPS: f32 = 0.05;
+pub const MAX_MISSION_SPEED_MPS: f32 = 20.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Waypoint {
@@ -19,6 +21,8 @@ pub struct Waypoint {
     pub sample: bool,
     #[serde(default = "sample_timeout")]
     pub timeout_s: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mps: Option<f32>,
 }
 fn sample_timeout() -> u16 {
     DEFAULT_SAMPLE_TIMEOUT_S
@@ -38,6 +42,8 @@ pub struct MissionDraft {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<MissionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_mps: Option<f32>,
     pub waypoints: Vec<Waypoint>,
 }
 impl Default for MissionDraft {
@@ -46,6 +52,7 @@ impl Default for MissionDraft {
             version: 1,
             name: None,
             kind: None,
+            speed_mps: None,
             waypoints: vec![],
         }
     }
@@ -74,7 +81,17 @@ impl MissionDraft {
         {
             return Err("连续走航与纯航行任务不支持航点定点采样项".into());
         }
+        let validate_speed = |v: f32| -> Result<f32> {
+            if !v.is_finite() || !(MIN_MISSION_SPEED_MPS..=MAX_MISSION_SPEED_MPS).contains(&v) {
+                return Err(format!(
+                    "航段目标航速必须在 {MIN_MISSION_SPEED_MPS:.2} 至 {MAX_MISSION_SPEED_MPS:.1} m/s 之间"
+                ));
+            }
+            Ok(v)
+        };
+        let mission_speed = self.speed_mps.map(validate_speed).transpose()?;
         let mut items = vec![];
+        let mut last_emitted_speed: Option<f32> = None;
         for w in &self.waypoints {
             if !w.lat.is_finite()
                 || !w.lon.is_finite()
@@ -85,6 +102,7 @@ impl MissionDraft {
             {
                 return Err("航点坐标、高度或旧固件采样时限无效".into());
             }
+            let leg_speed = w.speed_mps.map(validate_speed).transpose()?.or(mission_speed);
             let item = MissionItem {
                 seq: items.len() as u16,
                 command: 16,
@@ -101,6 +119,21 @@ impl MissionDraft {
             let mut item = item;
             item.seq = items.len() as u16;
             items.push(item);
+            if let Some(speed) = leg_speed
+                && last_emitted_speed.is_none_or(|prev| (prev - speed).abs() > 1e-4)
+            {
+                items.push(MissionItem {
+                    seq: items.len() as u16,
+                    command: 178,
+                    frame: 6,
+                    params: [1.0, speed, 0.0, 0.0],
+                    x: 0,
+                    y: 0,
+                    z: 0.0,
+                    autocontinue: 1,
+                });
+                last_emitted_speed = Some(speed);
+            }
             if w.sample {
                 items.push(MissionItem {
                     seq: items.len() as u16,
@@ -127,6 +160,7 @@ impl MissionDraft {
     }
     pub fn from_items(items: &[MissionItem]) -> Result<Self> {
         let mut draft = Self::default();
+        let mut pending_speed: Option<f32> = None;
         for item in items.iter().skip(1) {
             match item.command {
                 16 if [3, 6].contains(&item.frame) => draft.waypoints.push(Waypoint {
@@ -135,7 +169,19 @@ impl MissionDraft {
                     altitude: item.z,
                     sample: false,
                     timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+                    speed_mps: pending_speed.take(),
                 }),
+                178 => {
+                    let parsed_speed = (item.params[1].is_finite() && item.params[1] > 0.0)
+                        .then_some(item.params[1]);
+                    if let Some(speed) = parsed_speed {
+                        if let Some(w) = draft.waypoints.last_mut() {
+                            w.speed_mps = Some(speed);
+                        } else {
+                            pending_speed = Some(speed);
+                        }
+                    }
+                }
                 42702 if item.params[0] == 1.0 => {
                     let w = draft.waypoints.last_mut().ok_or("采样项之前缺少航点")?;
                     if w.sample {
@@ -165,6 +211,18 @@ impl MissionDraft {
                         item.command, item.frame
                     ));
                 }
+            }
+        }
+        if let Some(first) = draft.waypoints.first().and_then(|w| w.speed_mps)
+            && draft
+                .waypoints
+                .iter()
+                .skip(1)
+                .all(|w| w.speed_mps.is_none_or(|s| (s - first).abs() <= 1e-4))
+        {
+            draft.speed_mps = Some(first);
+            for w in &mut draft.waypoints {
+                w.speed_mps = None;
             }
         }
         if !draft.waypoints.is_empty() {
@@ -412,8 +470,8 @@ impl MissionManager {
                 if self.snapshot.state == "awaiting_count"
                     && b.mission_type == MavMissionType::MAV_MISSION_TYPE_MISSION =>
             {
-                if b.count > 1001 {
-                    self.abort("飞控任务超过 1001 项");
+                if b.count > 1501 {
+                    self.abort("飞控任务超过 1501 项");
                     return Ok(vec![]);
                 }
                 if self
@@ -570,17 +628,21 @@ impl MissionManager {
     }
 }
 pub fn same_item(a: &MissionItem, b: &MissionItem) -> bool {
+    let param_tol = if a.command == 178 { 1e-4 } else { 1e-5 };
     a.seq == b.seq
         && a.command == b.command
         && (a.frame == b.frame
             || [3, 6].contains(&a.frame) && [3, 6].contains(&b.frame)
-            || a.command == 42702 && [0, 3, 6].contains(&a.frame) && [0, 3, 6].contains(&b.frame))
+            || a.command == 42702 && [0, 3, 6].contains(&a.frame) && [0, 3, 6].contains(&b.frame)
+            || a.command == 178
+                && [0, 2, 3, 6].contains(&a.frame)
+                && [0, 2, 3, 6].contains(&b.frame))
         && (a.x as i64 - b.x as i64).abs() <= 1
         && (a.y as i64 - b.y as i64).abs() <= 1
         && (a.z - b.z).abs() <= 0.01
         && a.params
             .iter()
             .zip(&b.params)
-            .all(|(a, b)| (a - b).abs() <= 1e-5)
+            .all(|(a, b)| (a - b).abs() <= param_tol)
         && a.autocontinue == b.autocontinue
 }

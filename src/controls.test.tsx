@@ -383,3 +383,30 @@ it("surfaces underway survey controls, readiness checklist, and LOITER warning i
   fireEvent.click(screen.getByRole("button", { name: "LOITER 定点驻留" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("同步结束自动走航并关闭任务级连续进样泵");
 });
+
+it("confirms and dispatches Cockpit live SetSpeed (178) when allowed and disables it when blocked", async () => {
+  mock.snapshot.link = "connected";
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.navigation.change_speed = false;
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  const { rerender } = render(<App />);
+  expect(screen.getByRole("button", { name: "应用航速" })).toBeDisabled();
+
+  mock.snapshot.navigation.change_speed = true;
+  rerender(<App />);
+  expect(screen.getByRole("button", { name: "应用航速" })).toBeEnabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "70%" }));
+  fireEvent.click(screen.getByRole("button", { name: "应用航速" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("0.84 m/s");
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "确认执行" }));
+  });
+  expect(mock.send).toHaveBeenCalledWith({
+    type: "set_speed",
+    speed_mps: 0.84,
+    confirmed: true,
+  });
+});

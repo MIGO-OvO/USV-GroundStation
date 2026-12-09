@@ -28,10 +28,15 @@ import type {
 } from "./types";
 import MapView from "./MapView";
 import {
+  SPEED_RATIO_PRESETS,
   effectiveMissionKind,
+  estimateThrottlePercent,
   field,
   missionKindLabel,
   parseMission,
+  ratioFromSpeed,
+  resolveReferenceSpeedMps,
+  speedFromRatio,
   stateText,
 } from "./format";
 import { saveText } from "./backend";
@@ -158,13 +163,18 @@ export default function Planner({
 
   const wpSpeed = s.params.quick.find((p) => p.name === "WP_SPEED")?.value;
   const cruiseSpeed = s.params.quick.find((p) => p.name === "CRUISE_SPEED")?.value;
+  const cruiseThrottle = s.params.quick.find(
+    (p) => p.name === "CRUISE_THROTTLE",
+  )?.value;
   const wpRadius = s.params.quick.find((p) => p.name === "WP_RADIUS")?.value;
-  const estimatedSpeed =
-    wpSpeed && wpSpeed > 0.05
-      ? wpSpeed
-      : cruiseSpeed && cruiseSpeed > 0.05
-        ? cruiseSpeed
-        : null;
+  const referenceSpeed = resolveReferenceSpeedMps(wpSpeed, cruiseSpeed);
+  const estimatedSpeed = draft.speed_mps ?? referenceSpeed;
+  const currentRatio = ratioFromSpeed(estimatedSpeed, referenceSpeed);
+  const estimatedThrottle = estimateThrottlePercent(
+    estimatedSpeed,
+    cruiseSpeed,
+    cruiseThrottle,
+  );
 
   const surveyResult = useMemo(() => {
     if (activeKind !== "underway_survey" || surveyPlan.polygon.length < 3) {
@@ -377,9 +387,13 @@ export default function Planner({
                 const distanceSummary = surveyResult?.ok
                   ? `，航程约 ${Math.round(surveyResult.stats.total_distance_m)} m`
                   : "";
+                const speedSummary =
+                  uploadDraft.speed_mps !== undefined
+                    ? `，目标航速 ${uploadDraft.speed_mps.toFixed(2)} m/s（${ratioFromSpeed(uploadDraft.speed_mps, referenceSpeed)}%）`
+                    : "";
                 void send(
                   { type: "upload_mission", draft: uploadDraft, confirmed: true },
-                  `将${missionKindLabel[activeKind]}任务（${uploadDraft.waypoints.length} 个航点${distanceSummary}）上传至无人船 ${s.telemetry.system_id}，替换当前飞控任务。完成后会逐项回读校验。`,
+                  `将${missionKindLabel[activeKind]}任务（${uploadDraft.waypoints.length} 个航点${distanceSummary}${speedSummary}）上传至无人船 ${s.telemetry.system_id}，替换当前飞控任务。完成后会逐项回读校验。`,
                 );
               }}
             >
@@ -627,6 +641,96 @@ export default function Planner({
                 </button>
               </div>
             )}
+          </div>
+
+          <div className="planner-speed-bar" aria-label="任务航速设置">
+            <div className="planner-speed-head">
+              <div className="planner-speed-title">
+                <span>目标航速</span>
+                <small className="muted">
+                  {draft.speed_mps !== undefined
+                    ? `${currentRatio}% · ${draft.speed_mps.toFixed(2)} m/s（随任务写入 178）`
+                    : `沿用飞控 WP_SPEED（参考满速 ${referenceSpeed.toFixed(2)} m/s）`}
+                  {estimatedThrottle !== null
+                    ? ` · 约 ${estimatedThrottle}% 基准油门`
+                    : ""}
+                </small>
+              </div>
+              {draft.speed_mps !== undefined && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    const { speed_mps: _, ...rest } = draft;
+                    setDraft(rest);
+                  }}
+                >
+                  恢复默认
+                </button>
+              )}
+            </div>
+            <div className="planner-speed-controls">
+              <div className="speed-ratio-chips" role="group" aria-label="航速满速比例预设">
+                {SPEED_RATIO_PRESETS.map((pct) => {
+                  const presetMps = speedFromRatio(pct, referenceSpeed);
+                  const active =
+                    draft.speed_mps !== undefined &&
+                    Math.abs(draft.speed_mps - presetMps) < 0.015;
+                  return (
+                    <button
+                      key={pct}
+                      type="button"
+                      className={active ? "active" : ""}
+                      aria-pressed={active}
+                      onClick={() =>
+                        setDraft({ ...draft, speed_mps: presetMps })
+                      }
+                    >
+                      {pct}%
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="speed-slider-input">
+                <input
+                  aria-label="任务航速比例（%）"
+                  type="range"
+                  min={20}
+                  max={100}
+                  step={5}
+                  value={Math.min(100, Math.max(20, currentRatio))}
+                  onChange={(e) => {
+                    const ratio = e.target.valueAsNumber;
+                    if (Number.isFinite(ratio)) {
+                      setDraft({
+                        ...draft,
+                        speed_mps: speedFromRatio(ratio, referenceSpeed),
+                      });
+                    }
+                  }}
+                />
+                <label className="speed-number-field">
+                  <input
+                    aria-label="任务目标航速（m/s）"
+                    type="number"
+                    min={0.1}
+                    max={3.0}
+                    step={0.05}
+                    value={Number(estimatedSpeed.toFixed(2))}
+                    onChange={(e) => {
+                      const val = e.target.valueAsNumber;
+                      if (Number.isFinite(val) && val >= 0.05 && val <= 20) {
+                        setDraft({
+                          ...draft,
+                          speed_mps: Math.round(val * 100) / 100,
+                        });
+                      }
+                    }}
+                  />
+                  <span>m/s</span>
+                </label>
+              </div>
+            </div>
           </div>
 
           {activeKind === "underway_survey" && (
@@ -994,7 +1098,7 @@ export default function Planner({
                     </dl>
                     {surveyResult.stats.estimated_duration_s !== null && (
                       <p className="caption">
-                        按当前飞控巡航速度（{estimatedSpeed!.toFixed(1)} m/s）预计航时约{" "}
+                        按当前目标航速（{estimatedSpeed.toFixed(2)} m/s，{currentRatio}%）预计航时约{" "}
                         {formatDuration(surveyResult.stats.estimated_duration_s)}。
                       </p>
                     )}

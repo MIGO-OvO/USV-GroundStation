@@ -70,6 +70,10 @@ pub enum Intent {
         value: f64,
         confirmed: bool,
     },
+    SetSpeed {
+        speed_mps: f32,
+        confirmed: bool,
+    },
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SafetyState {
@@ -99,6 +103,7 @@ pub struct NavigationActions {
     pub manual: bool,
     pub rtl: bool,
     pub mission_start: bool,
+    pub change_speed: bool,
     pub upload: bool,
     pub verify_stop: bool,
 }
@@ -535,6 +540,24 @@ impl Engine {
                 || self.telemetry.get("longitude", now).is_none())
         {
             return Err("等待新鲜 GPS 定位及位置".into());
+        }
+        Ok(())
+    }
+    fn speed_gate(&self, now: u64) -> Result<()> {
+        if !self.telemetry.connected(now) {
+            return Err("等待飞控心跳".into());
+        }
+        if self.safety.emergency_latched
+            || self.safety.outputs_unknown
+            || self.identity_error.is_some()
+        {
+            return Err("先确认停止并恢复控制状态".into());
+        }
+        let Some(mode) = self.telemetry.get("mode", now) else {
+            return Err("等待飞控模式遥测".into());
+        };
+        if ![5.0, 10.0, 11.0, 12.0, 15.0].contains(&mode) {
+            return Err("仅在 LOITER / AUTO / RTL / SMART_RTL / GUIDED 模式下可在线调速".into());
         }
         Ok(())
     }
@@ -1092,6 +1115,35 @@ impl Engine {
                 );
                 Ok(json!({"write":record}))
             }
+            Intent::SetSpeed {
+                speed_mps,
+                confirmed,
+            } => {
+                if !confirmed {
+                    return Err("操作员尚未确认调整目标航速".into());
+                }
+                if !speed_mps.is_finite()
+                    || !(crate::mission::MIN_MISSION_SPEED_MPS
+                        ..=crate::mission::MAX_MISSION_SPEED_MPS)
+                        .contains(&speed_mps)
+                {
+                    return Err(format!(
+                        "目标航速必须在 {:.2} 至 {:.1} m/s 之间",
+                        crate::mission::MIN_MISSION_SPEED_MPS,
+                        crate::mission::MAX_MISSION_SPEED_MPS
+                    ));
+                }
+                self.speed_gate(now)?;
+                self.create_flight(
+                    178,
+                    [1.0, speed_mps, -1.0, 0.0, 0.0, 0.0, 0.0],
+                    &format!("设定航速 {speed_mps:.2} m/s"),
+                    None,
+                    now,
+                    false,
+                )
+                .map(|id| json!({"request_id":id}))
+            }
         }
     }
     fn enqueue_param_packets(&mut self, packets: Vec<ParamPacket>, now: u64) -> Result<()> {
@@ -1343,6 +1395,13 @@ impl Engine {
                     .filter(|r| r.command == ack.command && r.state == "sent")
                 {
                     r.ack_result = Some(ack.result);
+                    if r.desired_field.is_none() {
+                        r.state = if ack.result == 0 {
+                            "accepted".into()
+                        } else {
+                            "failed".into()
+                        };
+                    }
                 }
             }
         }
@@ -1940,6 +1999,7 @@ impl Engine {
                     && gps
                     && self.mission.snapshot.verified
                     && self.telemetry.get("armed", now) == Some(1.0),
+                change_speed: self.speed_gate(now).is_ok(),
                 upload: connected
                     && unlocked
                     && self.telemetry.get("armed", now) == Some(0.0)

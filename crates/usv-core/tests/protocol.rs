@@ -777,12 +777,14 @@ fn underway_survey_auto_requires_verified_route_and_ready_payload() {
         version: 1,
         name: Some("走航区域".into()),
         kind: Some(usv_core::mission::MissionKind::UnderwaySurvey),
+        speed_mps: None,
         waypoints: vec![usv_core::mission::Waypoint {
             lat: 25.31,
             lon: 110.41,
             altitude: 0.0,
             sample: false,
             timeout_s: 1800,
+            speed_mps: None,
         }],
     });
     assert!(!e.snapshot(100).navigation.auto);
@@ -794,6 +796,69 @@ fn underway_survey_auto_requires_verified_route_and_ready_payload() {
     e.telemetry.put("USV_ADS", 3.0, 100, 191);
     assert!(e.snapshot(100).navigation.auto);
     assert!(e.intent(auto(), 100).is_ok());
+}
+
+#[test]
+fn live_set_speed_sends_178_and_does_not_block_subsequent_mode() {
+    assert!(usv_core::params::QUICK_PARAM_NAMES.contains(&"MOT_THR_MAX"));
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    e.telemetry.put("mode", 4.0, 100, 1);
+    e.telemetry.put("armed", 1.0, 100, 1);
+    assert!(!e.snapshot(100).navigation.change_speed);
+    assert!(
+        e.intent(
+            Intent::SetSpeed {
+                speed_mps: 0.6,
+                confirmed: true,
+            },
+            100
+        )
+        .is_err()
+    );
+
+    e.telemetry.put("mode", 10.0, 120, 1);
+    assert!(e.snapshot(120).navigation.change_speed);
+    e.intent(
+        Intent::SetSpeed {
+            speed_mps: 0.6,
+            confirmed: true,
+        },
+        120,
+    )
+    .unwrap();
+    assert_eq!(e.flight.last().unwrap().state, "created");
+    e.flight.last_mut().unwrap().state = "sent".into();
+
+    let mut ack_hdr = MavHeader::default();
+    ack_hdr.system_id = 1;
+    ack_hdr.component_id = 1;
+    e.ingest(
+        ack_hdr,
+        WireMessage::Command(commands::MavMessage::COMMAND_ACK(
+            commands::COMMAND_ACK_DATA {
+                command: 178,
+                result: 0,
+                target_system: 254,
+                target_component: 190,
+                ..Default::default()
+            },
+        )),
+        130,
+    );
+    let last = e.snapshot(130).flight_requests.last().cloned().unwrap();
+    assert_eq!(last.command, 178);
+    assert_eq!(last.state, "accepted");
+    assert!(
+        e.intent(
+            Intent::Mode {
+                mode: 4,
+                confirmed: true,
+            },
+            135
+        )
+        .is_ok()
+    );
 }
 #[test]
 fn mission_stop_creates_hold_and_independent_payload_stop() {

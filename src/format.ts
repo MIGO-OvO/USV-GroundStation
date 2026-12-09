@@ -97,6 +97,74 @@ export function requestLabel(r: RequestRecord) {
     ? "走航采集中"
     : stateText[r.state];
 }
+export const DEFAULT_NOMINAL_FULL_SPEED_MPS = 1.2;
+export const MIN_MISSION_SPEED_MPS = 0.05;
+export const MAX_MISSION_SPEED_MPS = 20.0;
+export const SPEED_RATIO_PRESETS = [30, 50, 70, 100] as const;
+
+export function resolveReferenceSpeedMps(
+  wpSpeed?: number | null,
+  cruiseSpeed?: number | null,
+): number {
+  if (
+    wpSpeed != null &&
+    Number.isFinite(wpSpeed) &&
+    wpSpeed > MIN_MISSION_SPEED_MPS
+  ) {
+    return wpSpeed;
+  }
+  if (
+    cruiseSpeed != null &&
+    Number.isFinite(cruiseSpeed) &&
+    cruiseSpeed > MIN_MISSION_SPEED_MPS &&
+    cruiseSpeed <= 3.0
+  ) {
+    return cruiseSpeed;
+  }
+  return DEFAULT_NOMINAL_FULL_SPEED_MPS;
+}
+
+export function speedFromRatio(
+  ratioPct: number,
+  referenceMps: number,
+): number {
+  const raw = referenceMps * (ratioPct / 100);
+  return Math.max(
+    MIN_MISSION_SPEED_MPS,
+    Math.min(3.0, Math.round(raw * 100) / 100),
+  );
+}
+
+export function ratioFromSpeed(
+  speedMps: number,
+  referenceMps: number,
+): number {
+  if (!Number.isFinite(referenceMps) || referenceMps <= 0) return 100;
+  return Math.max(1, Math.min(200, Math.round((speedMps / referenceMps) * 100)));
+}
+
+export function estimateThrottlePercent(
+  speedMps: number,
+  cruiseSpeed?: number | null,
+  cruiseThrottle?: number | null,
+): number | null {
+  if (
+    !Number.isFinite(speedMps) ||
+    cruiseSpeed == null ||
+    cruiseThrottle == null ||
+    !Number.isFinite(cruiseSpeed) ||
+    !Number.isFinite(cruiseThrottle) ||
+    cruiseSpeed <= MIN_MISSION_SPEED_MPS ||
+    cruiseThrottle <= 0
+  ) {
+    return null;
+  }
+  return Math.max(
+    0,
+    Math.min(100, Math.round((speedMps / cruiseSpeed) * cruiseThrottle)),
+  );
+}
+
 export function time(unix: number) {
   return unix
     ? new Date(unix).toLocaleTimeString("zh-CN", { hour12: false })
@@ -137,12 +205,25 @@ export function parseMission(text: string): MissionDraft {
       !Number.isFinite(p.altitude)
     )
       throw new Error("航点采样参数无效");
+    let wpSpeed: number | undefined;
+    if ("speed_mps" in p && p.speed_mps !== undefined) {
+      if (
+        typeof p.speed_mps !== "number" ||
+        !Number.isFinite(p.speed_mps) ||
+        p.speed_mps < MIN_MISSION_SPEED_MPS ||
+        p.speed_mps > MAX_MISSION_SPEED_MPS
+      ) {
+        throw new Error("航点速度参数无效");
+      }
+      wpSpeed = Math.round(p.speed_mps * 1000) / 1000;
+    }
     return {
       lat: p.lat,
       lon: p.lon,
       sample: p.sample,
       timeout_s: p.timeout_s,
       altitude: p.altitude,
+      ...(wpSpeed !== undefined ? { speed_mps: wpSpeed } : {}),
     };
   });
   if ("name" in value && typeof value.name !== "string")
@@ -161,6 +242,18 @@ export function parseMission(text: string): MissionDraft {
       throw new Error("任务类型无效");
     }
     kind = value.kind;
+  }
+  let speedMps: number | undefined;
+  if ("speed_mps" in value && value.speed_mps !== undefined) {
+    if (
+      typeof value.speed_mps !== "number" ||
+      !Number.isFinite(value.speed_mps) ||
+      value.speed_mps < MIN_MISSION_SPEED_MPS ||
+      value.speed_mps > MAX_MISSION_SPEED_MPS
+    ) {
+      throw new Error("任务目标航速参数无效");
+    }
+    speedMps = Math.round(value.speed_mps * 1000) / 1000;
   }
   let survey: SurveyPlan | undefined;
   if ("survey" in value && value.survey !== undefined) {
@@ -235,6 +328,7 @@ export function parseMission(text: string): MissionDraft {
     waypoints,
     ...(name ? { name } : {}),
     ...(kind ? { kind } : {}),
+    ...(speedMps !== undefined ? { speed_mps: speedMps } : {}),
     ...(survey ? { survey } : {}),
   };
 }

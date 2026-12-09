@@ -15,6 +15,7 @@ test("underway survey polygon planning and cockpit execution loop", async ({
   snapshot.navigation.upload = true;
   snapshot.navigation.auto = true;
   snapshot.navigation.loiter = true;
+  snapshot.navigation.change_speed = true;
   snapshot.actions = snapshot.actions.map((a) => ({ ...a, allowed: true }));
   snapshot.telemetry.fields = {
     gps_fix: { value: 6, received_ms: 0, sequence: 1, source_component: 1 },
@@ -72,6 +73,11 @@ test("underway survey polygon planning and cockpit execution loop", async ({
   await page.getByRole("button", { name: "密 5m" }).click();
   await expect(page.getByLabel("航线间距（米）")).toHaveValue("5");
 
+  await page.getByRole("button", { name: "50%" }).click();
+  await expect(page.getByRole("spinbutton", { name: "任务目标航速（m/s）" })).toHaveValue(
+    "0.6",
+  );
+
   await page.getByRole("checkbox", { name: "90° 十字交叉复扫" }).check();
   await page.getByRole("button", { name: /航点明细/ }).click();
   await expect(page.getByRole("checkbox", { name: /采样/ })).toHaveCount(0);
@@ -79,6 +85,7 @@ test("underway survey polygon planning and cockpit execution loop", async ({
   await page.getByRole("button", { name: "上传并校验" }).click();
   const dialog = page.getByRole("dialog", { name: "确认设备操作" });
   await expect(dialog).toContainText("连续走航采样");
+  await expect(dialog).toContainText("目标航速 0.60 m/s（50%）");
   await dialog.getByRole("textbox", { name: "任务名称" }).fill("东湖走航");
   await dialog.getByRole("button", { name: "确认执行" }).click();
   await expect(dialog).not.toBeVisible();
@@ -86,6 +93,7 @@ test("underway survey polygon planning and cockpit execution loop", async ({
   await page.getByRole("button", { name: "驾驶舱", exact: true }).click();
   await expect(page.getByText("东湖走航")).toBeVisible();
   await expect(page.getByText("连续走航采样")).toBeVisible();
+  await expect(page.getByText("0.60 m/s (50%)")).toBeVisible();
 
   await page.getByRole("button", { name: "启动走航", exact: true }).click();
   await expect(dialog.getByRole("textbox", { name: "走航任务名称" })).toHaveValue(
@@ -93,6 +101,33 @@ test("underway survey polygon planning and cockpit execution loop", async ({
   );
   await dialog.getByRole("button", { name: "确认执行" }).click();
   await expect(dialog).not.toBeVisible();
+
+  await page.getByRole("group", { name: "在线航速比例" }).getByRole("button", { name: "70%" }).click();
+  await page.getByRole("button", { name: "应用航速" }).click();
+  await expect(dialog).toContainText("0.84 m/s（约 70%）");
+  await dialog.getByRole("button", { name: "确认执行" }).click();
+  await expect(dialog).not.toBeVisible();
+
+  const recordedIntents = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          underwayCalls: { command: string; args: Record<string, unknown> }[];
+        }
+      ).underwayCalls,
+  );
+  expect(recordedIntents).toContainEqual(
+    expect.objectContaining({
+      command: "station_intent",
+      args: expect.objectContaining({
+        intent: expect.objectContaining({
+          type: "set_speed",
+          speed_mps: 0.84,
+          confirmed: true,
+        }),
+      }),
+    }),
+  );
 
   const overflow = await page.evaluate(
     () => document.documentElement.scrollWidth <= window.innerWidth,

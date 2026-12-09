@@ -55,6 +55,7 @@ export const emptySnapshot: Snapshot = {
     manual: false,
     rtl: false,
     mission_start: false,
+    change_speed: false,
     upload: false,
     verify_stop: false,
   },

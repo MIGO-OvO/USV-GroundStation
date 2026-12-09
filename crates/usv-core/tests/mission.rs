@@ -7,6 +7,7 @@ fn draft() -> MissionDraft {
         version: 1,
         name: None,
         kind: None,
+        speed_mps: None,
         waypoints: vec![
             Waypoint {
                 lat: 25.314167,
@@ -14,6 +15,7 @@ fn draft() -> MissionDraft {
                 altitude: 0.0,
                 sample: true,
                 timeout_s: 255,
+                speed_mps: None,
             },
             Waypoint {
                 lat: 25.3142,
@@ -21,6 +23,7 @@ fn draft() -> MissionDraft {
                 altitude: 0.0,
                 sample: false,
                 timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+                speed_mps: None,
             },
         ],
     }
@@ -216,6 +219,7 @@ fn upload_preserves_mission_kind_and_name_after_readback() {
         version: 1,
         name: Some("东湖走航".into()),
         kind: Some(MissionKind::UnderwaySurvey),
+        speed_mps: Some(0.6),
         waypoints: vec![
             Waypoint {
                 lat: 25.314167,
@@ -223,6 +227,7 @@ fn upload_preserves_mission_kind_and_name_after_readback() {
                 altitude: 0.0,
                 sample: false,
                 timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+                speed_mps: None,
             },
             Waypoint {
                 lat: 25.3145,
@@ -230,11 +235,13 @@ fn upload_preserves_mission_kind_and_name_after_readback() {
                 altitude: 0.0,
                 sample: false,
                 timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+                speed_mps: None,
             },
         ],
     };
     d.waypoints[0].sample = false;
     let items = d.build().unwrap();
+    assert_eq!(items.iter().filter(|i| i.command == 178).count(), 1);
     let mut m = MissionManager::default();
     m.start_upload(d.clone(), (1, 1), (254, 190), 0).unwrap();
     for i in 0..items.len() {
@@ -250,4 +257,72 @@ fn upload_preserves_mission_kind_and_name_after_readback() {
     let verified_draft = m.snapshot.draft.unwrap();
     assert_eq!(verified_draft.name.as_deref(), Some("东湖走航"));
     assert_eq!(verified_draft.kind, Some(MissionKind::UnderwaySurvey));
+    assert_eq!(verified_draft.speed_mps, Some(0.6));
+}
+
+#[test]
+fn mission_speed_dedups_per_leg_and_tolerates_external_178_forms() {
+    let mut d = draft();
+    d.speed_mps = Some(0.6);
+    d.waypoints[0].sample = false;
+    d.waypoints.push(Waypoint {
+        lat: 25.3144,
+        lon: 110.4135,
+        altitude: 0.0,
+        sample: false,
+        timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+        speed_mps: Some(0.95),
+    });
+    let items = d.build().unwrap();
+    let speed_items: Vec<_> = items.iter().filter(|i| i.command == 178).collect();
+    assert_eq!(speed_items.len(), 2);
+    assert_eq!(speed_items[0].params, [1.0, 0.6, 0.0, 0.0]);
+    assert_eq!(speed_items[1].params, [1.0, 0.95, 0.0, 0.0]);
+
+    let mut frame_norm = speed_items[0].clone();
+    frame_norm.frame = 2;
+    assert!(same_item(speed_items[0], &frame_norm));
+
+    let decoded = MissionDraft::from_items(&items).unwrap();
+    assert_eq!(decoded.waypoints[0].speed_mps, Some(0.6));
+    assert_eq!(decoded.waypoints[1].speed_mps, None);
+    assert_eq!(decoded.waypoints[2].speed_mps, Some(0.95));
+    assert_eq!(decoded.build().unwrap(), items);
+
+    let external_items = vec![
+        items[0].clone(),
+        MissionItem {
+            seq: 1,
+            command: 178,
+            frame: 2,
+            params: [1.0, 0.72, -1.0, 0.0],
+            x: 0,
+            y: 0,
+            z: 0.0,
+            autocontinue: 1,
+        },
+        MissionItem {
+            seq: 2,
+            command: 16,
+            frame: 3,
+            params: [0.0; 4],
+            x: 253_141_670,
+            y: 1_104_127_780,
+            z: 0.0,
+            autocontinue: 1,
+        },
+        MissionItem {
+            seq: 3,
+            command: 178,
+            frame: 0,
+            params: [1.0, -1.0, 0.0, 0.0],
+            x: 0,
+            y: 0,
+            z: 0.0,
+            autocontinue: 1,
+        },
+    ];
+    let ext_decoded = MissionDraft::from_items(&external_items).unwrap();
+    assert_eq!(ext_decoded.speed_mps, Some(0.72));
+    assert_eq!(ext_decoded.waypoints.len(), 1);
 }

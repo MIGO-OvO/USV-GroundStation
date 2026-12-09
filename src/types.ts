@@ -128,11 +128,13 @@ export interface Waypoint {
   altitude: number;
   sample: boolean;
   timeout_s: number;
+  speed_mps?: number;
 }
 export interface MissionDraft {
   version: 1;
   name?: string;
   kind?: MissionKind;
+  speed_mps?: number;
   survey?: SurveyPlan;
   waypoints: Waypoint[];
 }
@@ -192,6 +194,7 @@ export interface NavigationActions {
   manual: boolean;
   rtl: boolean;
   mission_start: boolean;
+  change_speed: boolean;
   upload: boolean;
   verify_stop: boolean;
 }
@@ -270,7 +273,8 @@ export type Intent =
   | { type: "stop_mission"; confirmed: boolean }
   | { type: "sync_params" }
   | { type: "read_params"; names: string[] }
-  | { type: "set_param"; name: string; value: number; confirmed: boolean };
+  | { type: "set_param"; name: string; value: number; confirmed: boolean }
+  | { type: "set_speed"; speed_mps: number; confirmed: boolean };
 export interface Preferences {
   rosUrl: string;
   mapStyle: string;

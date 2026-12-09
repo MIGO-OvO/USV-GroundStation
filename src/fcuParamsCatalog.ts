@@ -75,7 +75,8 @@ export const QUICK_PARAM_GROUPS: QuickParamGroup[] = [
         name: "CRUISE_SPEED",
         label: "巡航速度",
         unit: "m/s",
-        description: "AUTO / GUIDED / LOITER 的参考目标船速。",
+        description:
+          "巡航速度定标参考，与 CRUISE_THROTTLE 共同决定速度-油门前馈比例（非 AUTO 航速上限）。",
         min: 0,
         max: 20,
         step: 0.1,
@@ -93,7 +94,8 @@ export const QUICK_PARAM_GROUPS: QuickParamGroup[] = [
         name: "WP_SPEED",
         label: "航点航行速度",
         unit: "m/s",
-        description: "AUTO 航段巡航速度（0 时沿用 CRUISE_SPEED）。",
+        description:
+          "AUTO 航段默认目标航速（非零有效，建议设为满速基准如 1.2 m/s；设为 0 时将钳制到 0.05 m/s 而非 CRUISE_SPEED）。",
         min: 0,
         max: 20,
         step: 0.1,
@@ -132,6 +134,16 @@ export const QUICK_PARAM_GROUPS: QuickParamGroup[] = [
         description: "低速微调时的推进器最小启动油门门槛。",
         min: 0,
         max: 50,
+        step: 1,
+      },
+      {
+        name: "MOT_THR_MAX",
+        label: "电机最大输出功率上限",
+        unit: "%",
+        description:
+          "推进器全局最大油门/功率上限（同时限制直行与转向混控余量，日常建议保持 80–100%）。",
+        min: 10,
+        max: 100,
         step: 1,
       },
       {
