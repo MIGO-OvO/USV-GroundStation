@@ -28,7 +28,9 @@ import type {
 import { useStation, native, android, object, call } from "./backend";
 import { useSamplingConfig } from "./SamplingConfiguration";
 import {
+  effectiveMissionKind,
   field,
+  missionKindLabel,
   modes,
   statuses,
   number,
@@ -130,6 +132,7 @@ function Cockpit({
   send,
   onRequest,
   onPlan,
+  onOpenDataCenter,
   onLocationError,
 }: {
   s: Snapshot;
@@ -138,14 +141,45 @@ function Cockpit({
   send: SendIntent;
   onRequest: (id: string) => void;
   onPlan: () => void;
+  onOpenDataCenter: () => void;
   onLocationError: (error: string | null) => void;
 }) {
+  const [dismissedSurveyId, setDismissedSurveyId] = useState<string | null>(
+    null,
+  );
   const armed = field(s, "armed"),
     mode = field(s, "mode"),
     status = field(s, "USV_STAT"),
     fix = field(s, "gps_fix"),
     battPct = field(s, "battery_percent");
   const latest = s.flight_requests.at(-1);
+  const activeDraft = s.mission.draft ?? draft;
+  const activeKind = effectiveMissionKind(activeDraft);
+  const missionName =
+    s.mission.draft?.name || draft.name || "未命名任务";
+  const inAutoSurvey = mode === 10 && s.payload_online && status === 14;
+  const spectroReady =
+    s.payload_online &&
+    field(s, "USV_ADS") === 3 &&
+    field(s, "USV_VLD") === 1;
+  const baselineReady = s.payload_online && field(s, "USV_BSET") === 1;
+  const gpsReady = fix !== null && fix >= 3;
+  const needsPayloadChecklist =
+    s.link === "connected" &&
+    (activeKind === "underway_survey" || activeKind === "waypoint_sampling") &&
+    (!s.mission.verified || !gpsReady || !spectroReady || !baselineReady);
+  const latestSurvey = [...s.requests]
+    .reverse()
+    .find((r) => r.command === 31015);
+  const showSurveyDone =
+    latestSurvey &&
+    latestSurvey.retired &&
+    latestSurvey.state === "succeeded" &&
+    dismissedSurveyId !== latestSurvey.id &&
+    (latestSurvey.event?.reason === "mission_complete" ||
+      latestSurvey.event?.reason === "survey_completed");
+  const startSpectroAllowed = s.actions.find((a) => a.command === 31018)?.allowed;
+  const setBaselineAllowed = s.actions.find((a) => a.command === 31017)?.allowed;
   const fixState =
     fix === null
       ? "neutral"
@@ -170,6 +204,10 @@ function Cockpit({
             snapshot={s}
             preferences={preferences}
             waypoints={draft.waypoints}
+            surveyPolygon={
+              activeKind === "underway_survey" ? draft.survey?.polygon : undefined
+            }
+            denseRouteMode={activeKind === "underway_survey"}
             onLocationError={onLocationError}
           />
           <div className="cockpit-hud">
@@ -256,6 +294,113 @@ function Cockpit({
           </div>
         </div>
         <aside className="operations-panel">
+          <section className="ops-card cockpit-mission-card">
+            <div className="section-heading">
+              <h2>当前任务</h2>
+              <span
+                className={`state ${s.mission.verified ? "succeeded" : ""}`}
+              >
+                {s.mission.verified
+                  ? "回读一致"
+                  : draft.waypoints.length > 0
+                    ? "待上传"
+                    : "未规划"}
+              </span>
+            </div>
+            <div className="cockpit-mission-meta">
+              <strong title={missionName}>{missionName}</strong>
+              <span className="mission-kind-pill">
+                {missionKindLabel[activeKind]}
+              </span>
+              {draft.waypoints.length > 0 && (
+                <span className="caption">
+                  {draft.waypoints.length} 航点
+                </span>
+              )}
+            </div>
+            {needsPayloadChecklist && (
+              <ul className="preflight-checklist" aria-label="走航与采样就绪检查">
+                <li className={s.mission.verified ? "ready" : "pending"}>
+                  <span>{s.mission.verified ? "✓" : "○"} 航线回读</span>
+                  {!s.mission.verified && (
+                    <button type="button" className="text-button" onClick={onPlan}>
+                      去规划
+                    </button>
+                  )}
+                </li>
+                <li className={gpsReady ? "ready" : "pending"}>
+                  <span>{gpsReady ? "✓" : "○"} GPS 定位</span>
+                </li>
+                <li className={spectroReady ? "ready" : "pending"}>
+                  <span>{spectroReady ? "✓" : "○"} 分光有效</span>
+                  {!spectroReady && startSpectroAllowed && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() =>
+                        void send({
+                          type: "payload",
+                          command: 31018,
+                          param1: 0,
+                          param2: 0,
+                          confirmed: true,
+                        })
+                      }
+                    >
+                      启动分光
+                    </button>
+                  )}
+                </li>
+                <li className={baselineReady ? "ready" : "pending"}>
+                  <span>{baselineReady ? "✓" : "○"} 基线设置</span>
+                  {!baselineReady && setBaselineAllowed && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() =>
+                        void send({
+                          type: "payload",
+                          command: 31017,
+                          param1: 0,
+                          param2: 0,
+                          confirmed: true,
+                        })
+                      }
+                    >
+                      设基线
+                    </button>
+                  )}
+                </li>
+              </ul>
+            )}
+          </section>
+
+          {showSurveyDone && (
+            <div className="survey-complete-strip" role="status">
+              <div>
+                <strong>连续走航已归档</strong>
+                <span>可在数据中心导出轨迹与原始光谱。</span>
+              </div>
+              <div className="button-row">
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={onOpenDataCenter}
+                >
+                  导出数据
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="关闭走航完成提示"
+                  onClick={() => setDismissedSurveyId(latestSurvey.id)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <section className="ops-card">
             <div className="section-heading">
               <h2>航行控制</h2>
@@ -297,7 +442,12 @@ function Cockpit({
                 aria-pressed={mode === 5}
                 disabled={!s.navigation.loiter}
                 onClick={() =>
-                  void send({ type: "mode", mode: 5, confirmed: true })
+                  void send(
+                    { type: "mode", mode: 5, confirmed: true },
+                    inAutoSurvey
+                      ? "当前正在 AUTO 连续走航采集中。切出 AUTO 进入 LOITER 将同步结束自动走航并关闭任务级连续进样泵；恢复 AUTO 后需重新启动走航。"
+                      : undefined,
+                  )
                 }
               >
                 LOITER 定点驻留
@@ -378,10 +528,16 @@ function Cockpit({
             </div>
             <div className="payload-overview">
               <span className="muted">当前进度</span>
-              <span>
-                步骤 <Reading s={s} name="USV_STEP" digits={0} /> /{" "}
-                <Reading s={s} name="USV_STOT" digits={0} />
-              </span>
+              {status === 14 ? (
+                <span>
+                  连续走航 · 循环 <Reading s={s} name="USV_LOOP" digits={0} />
+                </span>
+              ) : (
+                <span>
+                  步骤 <Reading s={s} name="USV_STEP" digits={0} /> /{" "}
+                  <Reading s={s} name="USV_STOT" digits={0} />
+                </span>
+              )}
             </div>
             <dl className="telemetry-list compact-list payload-tiles">
               <div>
@@ -397,7 +553,12 @@ function Cockpit({
                 </dd>
               </div>
             </dl>
-            <PayloadControls s={s} send={send} compact />
+            <PayloadControls
+              s={s}
+              send={send}
+              compact
+              missionKind={activeKind}
+            />
           </section>
           {s.requests.length > 0 && (
             <section className="ops-card panel-request">
@@ -680,6 +841,14 @@ export default function App() {
             send={send}
             onRequest={openRequest}
             onPlan={() => setWorkspace("planner")}
+            onOpenDataCenter={() => {
+              setWorkspace("settings");
+              window.setTimeout(() => {
+                document
+                  .getElementById("settings-data-center")
+                  ?.scrollIntoView({ behavior: "smooth" });
+              }, 80);
+            }}
             onLocationError={setLocationError}
           />
         )}
@@ -780,7 +949,10 @@ export default function App() {
             recordingKind(confirmation.intent) === "sample"
               ? "采样名称"
               : recordingKind(confirmation.intent) === "mission"
-                ? "任务名称"
+                ? confirmation.intent.type === "payload" &&
+                  confirmation.intent.command === 31015
+                  ? "走航任务名称"
+                  : "任务名称"
                 : undefined
           }
           initialName={

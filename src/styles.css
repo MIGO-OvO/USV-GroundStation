@@ -2576,7 +2576,9 @@ pre {
     gap: 12px;
     padding: 0;
   }
-  .operations-panel .panel-request {
+  .operations-panel .panel-request,
+  .operations-panel .cockpit-mission-card,
+  .operations-panel .survey-complete-strip {
     grid-column: 1/-1;
   }
   .operations-panel .payload-controls .button-row {
@@ -2711,6 +2713,308 @@ pre {
   button {
     min-height: 40px;
   }
+}
+.waypoint-marker.route-endpoint {
+  background: var(--info);
+  color: var(--panel);
+  font-size: 11px;
+}
+.polygon-vertex-marker {
+  width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--info);
+  border: 2px solid var(--info);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: grab;
+}
+.polygon-midpoint-marker {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  color: var(--info);
+  border: 1px dashed var(--info);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.planning-survey-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+}
+.planning-survey-tools button {
+  min-height: 28px;
+  padding: 4px 8px;
+  font-size: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.planning-survey-tools button.active-tool {
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+.mission-kind-bar {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mission-kind-tabs {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+}
+.download-kind-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.underway-subtabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel-alt);
+}
+.underway-subtabs button {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  min-height: 36px;
+  font-size: 12px;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.underway-subtabs button.active {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 600;
+  border-bottom-color: var(--accent);
+}
+.survey-panel {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+.survey-block {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.survey-block:last-child {
+  border-bottom: 0;
+}
+.survey-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.survey-block-head h2 {
+  font-size: 13px;
+  font-weight: 600;
+}
+.density-presets {
+  display: inline-flex;
+  gap: 4px;
+}
+.density-chip {
+  min-height: 26px;
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+.density-chip.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.survey-field-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.survey-field-row input[type="range"] {
+  flex: 1;
+  min-width: 90px;
+}
+.survey-number-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 118px;
+}
+.survey-number-field input {
+  width: 100%;
+  min-height: 32px;
+  font-variant-numeric: tabular-nums;
+}
+.survey-safety-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr;
+  gap: 12px;
+  align-items: start;
+}
+.corner-selector {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.corner-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.corner-grid button {
+  min-height: 30px;
+  padding: 4px 6px;
+  font-size: 11px;
+}
+.corner-grid button.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+}
+.survey-checkboxes {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.survey-advanced summary {
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.survey-advanced-body {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.survey-warning {
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+.survey-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.survey-stats-grid > div {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--panel-alt);
+}
+.survey-stats-grid dt {
+  font-size: 11px;
+  color: var(--muted);
+}
+.survey-stats-grid dd {
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.waypoint-subnotice {
+  padding: 8px 16px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel-alt);
+  border-bottom: 1px solid var(--line);
+}
+.cockpit-mission-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.cockpit-mission-meta strong {
+  font-size: 13px;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mission-kind-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.preflight-checklist {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+.preflight-checklist li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.preflight-checklist li.ready {
+  color: var(--success);
+}
+.preflight-checklist li.pending {
+  color: var(--muted);
+}
+.preflight-checklist .text-button {
+  min-height: 24px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: var(--info);
+}
+.survey-complete-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--success) 35%, var(--line));
+  background: var(--success-soft);
+  font-size: 12px;
+}
+.survey-complete-strip strong {
+  display: block;
+  color: var(--success);
+}
+.survey-complete-strip span {
+  color: var(--muted);
+  font-size: 11px;
 }
 @media (prefers-reduced-motion: reduce) {
   * {

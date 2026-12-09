@@ -101,6 +101,9 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
         [31010, 31014, 31015].includes(r.command),
     );
   const phase = status === 8 ? request?.event?.preflight_phase : undefined;
+  const loopTotal = s.payload_online ? field(s, "USV_LTOT") : null;
+  const isContinuousSurvey =
+    status === 14 && (loopTotal === 0 || loopTotal === null);
   const stages = [
     { label: "准备", icon: Settings2 },
     { label: "采样", icon: FlaskConical },
@@ -116,7 +119,9 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
             ? "载荷离线"
             : status === null
               ? "等待载荷状态"
-              : (statuses[status] ?? `状态 ${status}`)}
+              : isContinuousSurvey
+                ? "连续走航 · 持续循环"
+                : (statuses[status] ?? `状态 ${status}`)}
           {phase && ` · ${phaseNames[phase] ?? phase}`}
         </span>
       </div>

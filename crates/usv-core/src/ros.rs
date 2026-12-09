@@ -220,7 +220,7 @@ impl RosClient {
     }
     pub fn download(&self, path: &str) -> Result<Download> {
         if !path.starts_with("/api/data/mission/")
-            || !["/archive", "/csv", "/raw.csv", "/geojson"]
+            || !["/archive", "/csv", "/raw.csv", "/track.csv", "/geojson"]
                 .iter()
                 .any(|s| path.ends_with(s))
         {

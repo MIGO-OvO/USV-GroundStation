@@ -332,3 +332,54 @@ it("offers reread and full stop instead of disabled onsite stop verification whe
     screen.getByRole("button", { name: "确认现场停止" }),
   ).toBeDisabled();
 });
+
+it("surfaces underway survey controls, readiness checklist, and LOITER warning in Cockpit", async () => {
+  localStorage.setItem(
+    "usv.mission",
+    JSON.stringify({
+      version: 1,
+      name: "东湖走航",
+      kind: "underway_survey",
+      waypoints: [
+        { lat: 25.314, lon: 110.412, altitude: 0, sample: false, timeout_s: 1800 },
+        { lat: 25.315, lon: 110.413, altitude: 0, sample: false, timeout_s: 1800 },
+      ],
+    }),
+  );
+  mock.snapshot.link = "connected";
+  mock.snapshot.payload_online = true;
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.navigation.loiter = true;
+  mock.snapshot.telemetry.fields.mode = {
+    value: 10,
+    received_ms: 0,
+    sequence: 1,
+    source_component: 1,
+  };
+  mock.snapshot.telemetry.fields.USV_STAT = {
+    value: 14,
+    received_ms: 0,
+    sequence: 1,
+    source_component: 191,
+  };
+  mock.snapshot.telemetry.fields.USV_LOOP = {
+    value: 4,
+    received_ms: 0,
+    sequence: 1,
+    source_component: 191,
+  };
+  mock.snapshot.actions = mock.snapshot.actions.map((a) =>
+    [31015, 31016, 31018].includes(a.command) ? { ...a, allowed: true } : a,
+  );
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  render(<App />);
+  expect(screen.getByText("东湖走航")).toBeInTheDocument();
+  expect(screen.getByText("连续走航采样")).toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "走航与采样就绪检查" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "停止走航" })).toBeEnabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "LOITER 定点驻留" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("同步结束自动走航并关闭任务级连续进样泵");
+});

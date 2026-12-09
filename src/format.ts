@@ -1,4 +1,11 @@
-import type { Snapshot, RequestRecord, MissionDraft } from "./types";
+import type {
+  Snapshot,
+  RequestRecord,
+  MissionDraft,
+  MissionKind,
+  SurveyEntryCorner,
+  SurveyPlan,
+} from "./types";
 import { recordingName } from "./recording";
 
 export function field(s: Snapshot, name: string): number | null {
@@ -73,9 +80,21 @@ export const stateText: Record<string, string> = {
   verified: "回读一致",
   downloaded: "下载完成",
 };
+export const missionKindLabel: Record<MissionKind, string> = {
+  underway_survey: "连续走航采样",
+  waypoint_sampling: "航点定点采样",
+  navigation: "纯航行",
+};
+export function effectiveMissionKind(draft: MissionDraft): MissionKind {
+  if (draft.kind) return draft.kind;
+  if (draft.survey && draft.survey.polygon.length >= 3) {
+    return "underway_survey";
+  }
+  return "waypoint_sampling";
+}
 export function requestLabel(r: RequestRecord) {
   return r.command === 31015 && r.event?.outcome === "succeeded" && !r.retired
-    ? "本轮完成，走航继续"
+    ? "走航采集中"
     : stateText[r.state];
 }
 export function time(unix: number) {
@@ -132,5 +151,90 @@ export function parseMission(text: string): MissionDraft {
     "name" in value && typeof value.name === "string" && value.name.trim()
       ? recordingName(value.name)
       : undefined;
-  return { version: 1, waypoints, ...(name ? { name } : {}) };
+  let kind: MissionKind | undefined;
+  if ("kind" in value && value.kind !== undefined) {
+    if (
+      value.kind !== "underway_survey" &&
+      value.kind !== "waypoint_sampling" &&
+      value.kind !== "navigation"
+    ) {
+      throw new Error("任务类型无效");
+    }
+    kind = value.kind;
+  }
+  let survey: SurveyPlan | undefined;
+  if ("survey" in value && value.survey !== undefined) {
+    if (value.survey === null || typeof value.survey !== "object") {
+      throw new Error("水域扫描配置无效");
+    }
+    const raw = value.survey as Record<string, unknown>;
+    if (!Array.isArray(raw.polygon)) throw new Error("水域多边形格式无效");
+    const polygon = raw.polygon.map((pt: unknown) => {
+      if (pt === null || typeof pt !== "object")
+        throw new Error("水域顶点格式无效");
+      const g = pt as Record<string, unknown>;
+      if (
+        typeof g.lat !== "number" ||
+        typeof g.lon !== "number" ||
+        !Number.isFinite(g.lat) ||
+        !Number.isFinite(g.lon) ||
+        Math.abs(g.lat) > 90 ||
+        Math.abs(g.lon) > 180
+      ) {
+        throw new Error("水域顶点坐标无效");
+      }
+      return { lat: g.lat, lon: g.lon };
+    });
+    const corners: SurveyEntryCorner[] = [
+      "top_left",
+      "top_right",
+      "bottom_left",
+      "bottom_right",
+    ];
+    if (
+      typeof raw.spacing_m !== "number" ||
+      !Number.isFinite(raw.spacing_m) ||
+      raw.spacing_m < 1 ||
+      raw.spacing_m > 500 ||
+      typeof raw.angle_deg !== "number" ||
+      !Number.isFinite(raw.angle_deg) ||
+      typeof raw.inward_margin_m !== "number" ||
+      !Number.isFinite(raw.inward_margin_m) ||
+      raw.inward_margin_m < 0 ||
+      raw.inward_margin_m > 200 ||
+      typeof raw.turnaround_m !== "number" ||
+      !Number.isFinite(raw.turnaround_m) ||
+      raw.turnaround_m < 0 ||
+      raw.turnaround_m > 100 ||
+      typeof raw.entry_corner !== "string" ||
+      !corners.includes(raw.entry_corner as SurveyEntryCorner) ||
+      typeof raw.alternate_transects !== "boolean" ||
+      typeof raw.refly_90_deg !== "boolean"
+    ) {
+      throw new Error("水域扫描参数无效");
+    }
+    survey = {
+      polygon,
+      spacing_m: raw.spacing_m,
+      angle_deg: raw.angle_deg,
+      inward_margin_m: raw.inward_margin_m,
+      turnaround_m: raw.turnaround_m,
+      entry_corner: raw.entry_corner as SurveyEntryCorner,
+      alternate_transects: raw.alternate_transects,
+      refly_90_deg: raw.refly_90_deg,
+    };
+  }
+  if (
+    (kind === "underway_survey" || kind === "navigation") &&
+    waypoints.some((w) => w.sample)
+  ) {
+    throw new Error("连续走航与纯航行任务不能包含航点定点采样项");
+  }
+  return {
+    version: 1,
+    waypoints,
+    ...(name ? { name } : {}),
+    ...(kind ? { kind } : {}),
+    ...(survey ? { survey } : {}),
+  };
 }

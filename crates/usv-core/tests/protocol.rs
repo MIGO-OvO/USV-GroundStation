@@ -763,6 +763,39 @@ fn sampling_auto_requires_verified_route_and_ready_payload() {
     assert!(e.intent(auto(), 100).is_ok());
 }
 #[test]
+fn underway_survey_auto_requires_verified_route_and_ready_payload() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    let auto = || Intent::Mode {
+        mode: 10,
+        confirmed: true,
+    };
+    for (name, value) in [("gps_fix", 3.0), ("latitude", 25.3), ("longitude", 110.4)] {
+        e.telemetry.put(name, value, 100, 1);
+    }
+    e.mission.snapshot.draft = Some(usv_core::mission::MissionDraft {
+        version: 1,
+        name: Some("走航区域".into()),
+        kind: Some(usv_core::mission::MissionKind::UnderwaySurvey),
+        waypoints: vec![usv_core::mission::Waypoint {
+            lat: 25.31,
+            lon: 110.41,
+            altitude: 0.0,
+            sample: false,
+            timeout_s: 1800,
+        }],
+    });
+    assert!(!e.snapshot(100).navigation.auto);
+    assert!(e.intent(auto(), 100).is_err());
+
+    e.mission.snapshot.verified = true;
+    assert!(e.intent(auto(), 100).is_err());
+
+    e.telemetry.put("USV_ADS", 3.0, 100, 191);
+    assert!(e.snapshot(100).navigation.auto);
+    assert!(e.intent(auto(), 100).is_ok());
+}
+#[test]
 fn mission_stop_creates_hold_and_independent_payload_stop() {
     let d = tempfile::tempdir().unwrap();
     let mut e = prepared(d.path());

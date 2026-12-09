@@ -18,7 +18,8 @@ export function recordingKind(intent: Intent) {
   if (intent.type === "payload" && intent.command === 31010) return "sample";
   if (
     intent.type === "upload_mission" ||
-    (intent.type === "mode" && intent.mode === 10)
+    (intent.type === "mode" && intent.mode === 10) ||
+    (intent.type === "payload" && intent.command === 31015)
   )
     return "mission";
   return null;
@@ -45,7 +46,7 @@ export async function prepareRecording(
   );
   if (result.success !== true)
     throw new Error(String(result.message || "名称保存失败"));
-  if (intent.type === "payload") {
+  if (intent.type === "payload" && intent.command === 31010) {
     const token = object(result.data).token;
     if (
       typeof token !== "number" ||

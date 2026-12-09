@@ -152,6 +152,16 @@ it("saves the task name for both upload and AUTO without changing their physical
   expect(await prepareRecording(auto, "环湖任务", "http://boat:5000")).toEqual(
     auto,
   );
+  const surveyStart: Intent = {
+    type: "payload",
+    command: 31015,
+    param1: 0,
+    param2: 0,
+    confirmed: true,
+  };
+  expect(
+    await prepareRecording(surveyStart, "环湖任务", "http://boat:5000"),
+  ).toEqual(surveyStart);
   expect(
     mock.call.mock.calls.every(
       ([, args]) => args.request.path === "/api/recording/mission",

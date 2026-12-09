@@ -44,4 +44,39 @@ describe("device data boundaries", () => {
       ).toThrow();
     }
   });
+  it("roundtrips underway_survey draft with survey polygon and rejects sampling flags on underway missions", () => {
+    const underway = {
+      version: 1 as const,
+      name: "湖区走航",
+      kind: "underway_survey" as const,
+      survey: {
+        polygon: [
+          { lat: 25.31, lon: 110.41 },
+          { lat: 25.31, lon: 110.42 },
+          { lat: 25.32, lon: 110.42 },
+        ],
+        spacing_m: 10,
+        angle_deg: 45,
+        inward_margin_m: 5,
+        turnaround_m: 0,
+        entry_corner: "top_left" as const,
+        alternate_transects: false,
+        refly_90_deg: true,
+      },
+      waypoints: [
+        { lat: 25.312, lon: 110.412, altitude: 0, sample: false, timeout_s: 1800 },
+      ],
+    };
+    expect(parseMission(JSON.stringify(underway))).toEqual(underway);
+    expect(() =>
+      parseMission(
+        JSON.stringify({
+          ...underway,
+          waypoints: [
+            { lat: 25.312, lon: 110.412, altitude: 0, sample: true, timeout_s: 1800 },
+          ],
+        }),
+      ),
+    ).toThrow("连续走航");
+  });
 });

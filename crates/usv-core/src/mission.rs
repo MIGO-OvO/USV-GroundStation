@@ -23,15 +23,29 @@ pub struct Waypoint {
 fn sample_timeout() -> u16 {
     DEFAULT_SAMPLE_TIMEOUT_S
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MissionKind {
+    UnderwaySurvey,
+    WaypointSampling,
+    Navigation,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct MissionDraft {
     pub version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MissionKind>,
     pub waypoints: Vec<Waypoint>,
 }
 impl Default for MissionDraft {
     fn default() -> Self {
         Self {
             version: 1,
+            name: None,
+            kind: None,
             waypoints: vec![],
         }
     }
@@ -52,6 +66,13 @@ impl MissionDraft {
     pub fn build(&self) -> Result<Vec<MissionItem>> {
         if self.version != 1 || self.waypoints.is_empty() || self.waypoints.len() > 500 {
             return Err("任务需包含 1 至 500 个航点，格式版本为 1".into());
+        }
+        if matches!(
+            self.kind,
+            Some(MissionKind::UnderwaySurvey | MissionKind::Navigation)
+        ) && self.waypoints.iter().any(|w| w.sample)
+        {
+            return Err("连续走航与纯航行任务不支持航点定点采样项".into());
         }
         let mut items = vec![];
         for w in &self.waypoints {
@@ -216,6 +237,7 @@ pub struct MissionSnapshot {
 pub struct MissionManager {
     pub snapshot: MissionSnapshot,
     expected: Option<Vec<MissionItem>>,
+    uploaded_meta: Option<(Option<String>, Option<MissionKind>)>,
     requested: Vec<bool>,
     received: Vec<MissionItem>,
     target: (u8, u8),
@@ -233,6 +255,7 @@ impl Default for MissionManager {
                 ..Default::default()
             },
             expected: None,
+            uploaded_meta: None,
             requested: vec![],
             received: vec![],
             target: (0, 1),
@@ -273,6 +296,7 @@ impl MissionManager {
         self.started = now;
         self.received.clear();
         self.requested = vec![false; items.len()];
+        self.uploaded_meta = Some((draft.name.clone(), draft.kind));
         self.snapshot = MissionSnapshot {
             state: "uploading".into(),
             detail: "等待飞控请求任务项".into(),
@@ -305,6 +329,7 @@ impl MissionManager {
         self.sender = sender;
         self.started = now;
         self.expected = None;
+        self.uploaded_meta = None;
         self.received.clear();
         self.snapshot = MissionSnapshot {
             state: "awaiting_count".into(),
@@ -484,6 +509,14 @@ impl MissionManager {
         });
         self.snapshot.items = self.received.clone();
         self.snapshot.draft = MissionDraft::from_items(&self.received).ok();
+        if matches
+            && self.expected.is_some()
+            && let Some(parsed) = self.snapshot.draft.as_mut()
+            && let Some((name, kind)) = self.uploaded_meta.clone()
+        {
+            parsed.name = name;
+            parsed.kind = kind;
+        }
         self.snapshot.verified = matches && self.snapshot.draft.is_some();
         self.last = None;
         self.snapshot.state = if matches {

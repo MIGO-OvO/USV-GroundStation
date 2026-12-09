@@ -56,6 +56,12 @@ fn raw_csv_and_archive_download_preserve_bytes() {
             "text/csv",
             b"sample_id,source,voltage\r\ns1,qgc,1.234\r\n".to_vec(),
         ),
+        (
+            "track.csv",
+            "text/csv",
+            b"received_at_ms,wgs84_lat,wgs84_lng,valid,preroll\r\n1000,25.314,110.412,1,0\r\n"
+                .to_vec(),
+        ),
         ("archive", "application/zip", {
             let mut zip = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
             zip.start_file("sample.json", zip::write::SimpleFileOptions::default())

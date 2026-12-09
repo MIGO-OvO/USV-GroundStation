@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Play, Pause, Square, RefreshCw, Activity } from "lucide-react";
-import type { Snapshot, Preferences, SendIntent } from "./types";
+import type { MissionKind, Snapshot, Preferences, SendIntent } from "./types";
 import { field, number, commands, time } from "./format";
 import { useRos } from "./backend";
 import SamplingConfiguration, {
@@ -191,22 +191,31 @@ export function PayloadControls({
   s,
   send,
   compact = false,
+  missionKind,
 }: {
   s: Snapshot;
   send: SendIntent;
   compact?: boolean;
+  missionKind?: MissionKind;
 }) {
+  const stat = s.payload_online ? field(s, "USV_STAT") : null;
+  const surveyFocused = missionKind === "underway_survey" || stat === 14;
   const groups = compact
-    ? [
-        [31018, 31017, 31010],
-        [31011, 31019],
-      ]
+    ? surveyFocused
+      ? [
+          [31018, 31017, 31015],
+          [31016, 31011, 31019],
+        ]
+      : [
+          [31018, 31017, 31010],
+          [31015, 31016],
+          [31011, 31019],
+        ]
     : [
         [31018, 31017, 31019],
         [31010, 31012, 31013, 31011],
         [31015, 31016, 31014],
       ];
-  const stat = s.payload_online ? field(s, "USV_STAT") : null;
   const spectroActive = s.payload_online && field(s, "USV_VLD") === 1;
   const groupTitles = [
     { name: "1. 分光采集", active: spectroActive, badge: "采集中" },
@@ -233,13 +242,21 @@ export function PayloadControls({
             {group.map((c) => {
               const action = s.actions.find((a) => a.command === c);
               const stop = [31011, 31016, 31019].includes(c);
+              const primaryStart =
+                c === 31010 || (c === 31015 && surveyFocused);
+              const confirmationText =
+                c === 31015
+                  ? `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。若当前处于 AUTO 模式，将沿用任务级连续进样泵持续循环采集，直至手动停止或航线完成。`
+                  : [31010, 31014].includes(c)
+                    ? `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`
+                    : undefined;
               return (
                 <button
                   key={c}
                   disabled={!action?.allowed}
                   title={action?.reason || commands[c]}
                   className={
-                    stop ? "danger-outline" : c === 31010 ? "primary" : ""
+                    stop ? "danger-outline" : primaryStart ? "primary" : ""
                   }
                   onClick={() =>
                     void send(
@@ -250,9 +267,7 @@ export function PayloadControls({
                         param2: 0,
                         confirmed: true,
                       },
-                      [31010, 31014, 31015].includes(c)
-                        ? `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`
-                        : undefined,
+                      confirmationText,
                     )
                   }
                 >

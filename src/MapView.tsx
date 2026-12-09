@@ -4,7 +4,7 @@ import maplibregl, {
   type StyleSpecification,
 } from "maplibre-gl";
 import { Crosshair, LocateFixed, MapPin, Plus, Minus } from "lucide-react";
-import type { Snapshot, Preferences, Waypoint } from "./types";
+import type { GeoPoint, Snapshot, Preferences, Waypoint } from "./types";
 import { call, native } from "./backend";
 import { field, number } from "./format";
 
@@ -31,6 +31,8 @@ function style(p: Preferences): StyleSpecification {
   return {
     version: 8,
     sources: {
+      "survey-polygon": { type: "geojson", data: collection([]) },
+      "survey-turnaround": { type: "geojson", data: collection([]) },
       track: { type: "geojson", data: collection([]) },
       route: { type: "geojson", data: collection([]) },
       ...(native && p.mapEnabled
@@ -57,6 +59,35 @@ function style(p: Preferences): StyleSpecification {
       ...(native && p.mapEnabled
         ? [{ id: "imagery", type: "raster" as const, source: "raster" }]
         : []),
+      {
+        id: "survey-fill",
+        type: "fill",
+        source: "survey-polygon",
+        paint: {
+          "fill-color": p.theme === "dark" ? "#8aafff" : "#2563eb",
+          "fill-opacity": 0.12,
+        },
+      },
+      {
+        id: "survey-outline",
+        type: "line",
+        source: "survey-polygon",
+        paint: {
+          "line-color": p.theme === "dark" ? "#8aafff" : "#2563eb",
+          "line-width": 2,
+          "line-opacity": 0.85,
+        },
+      },
+      {
+        id: "survey-turnaround-line",
+        type: "line",
+        source: "survey-turnaround",
+        paint: {
+          "line-color": p.theme === "dark" ? "#e5b675" : "#935514",
+          "line-width": 2,
+          "line-dasharray": [3, 2],
+        },
+      },
       {
         id: "track",
         type: "line",
@@ -114,6 +145,14 @@ export default function MapView({
   onSelectWaypoint,
   onAdd,
   onMove,
+  surveyPolygon = [],
+  surveyTurnarounds = [],
+  surveyDrawingMode = "none",
+  denseRouteMode = false,
+  onPolygonAddVertex,
+  onPolygonMoveVertex,
+  onPolygonInsertVertex,
+  onPolygonDeleteVertex,
   onLocationError,
   topLeftExtra,
 }: {
@@ -125,6 +164,14 @@ export default function MapView({
   onSelectWaypoint?: (index: number) => void;
   onAdd?: (lat: number, lon: number) => void;
   onMove?: (index: number, lat: number, lon: number) => void;
+  surveyPolygon?: GeoPoint[];
+  surveyTurnarounds?: [GeoPoint, GeoPoint][];
+  surveyDrawingMode?: "none" | "draw_polygon" | "edit_polygon";
+  denseRouteMode?: boolean;
+  onPolygonAddVertex?: (lat: number, lon: number) => void;
+  onPolygonMoveVertex?: (index: number, lat: number, lon: number) => void;
+  onPolygonInsertVertex?: (afterIndex: number, lat: number, lon: number) => void;
+  onPolygonDeleteVertex?: (index: number) => void;
   onLocationError?: (error: string | null) => void;
   topLeftExtra?: ReactNode;
 }) {
@@ -132,11 +179,32 @@ export default function MapView({
   const map = useRef<maplibregl.Map | null>(null);
   const vessel = useRef<maplibregl.Marker | null>(null);
   const points = useRef<maplibregl.Marker[]>([]);
+  const polygonMarkers = useRef<maplibregl.Marker[]>([]);
   const localMarker = useRef<maplibregl.Marker | null>(null);
   const viewport = useRef(readViewport());
   const userMoved = useRef(false);
-  const callbacks = useRef({ onAdd, onMove, onSelectWaypoint, editing });
-  callbacks.current = { onAdd, onMove, onSelectWaypoint, editing };
+  const callbacks = useRef({
+    onAdd,
+    onMove,
+    onSelectWaypoint,
+    editing,
+    surveyDrawingMode,
+    onPolygonAddVertex,
+    onPolygonMoveVertex,
+    onPolygonInsertVertex,
+    onPolygonDeleteVertex,
+  });
+  callbacks.current = {
+    onAdd,
+    onMove,
+    onSelectWaypoint,
+    editing,
+    surveyDrawingMode,
+    onPolygonAddVertex,
+    onPolygonMoveVertex,
+    onPolygonInsertVertex,
+    onPolygonDeleteVertex,
+  };
   const [loaded, setLoaded] = useState(0);
   const [mapError, setMapError] = useState<string | null>(null);
   const [localPosition, setLocalPosition] = useState<LocalPosition | null>(
@@ -217,8 +285,14 @@ export default function MapView({
       setLoaded((v) => v + 1);
     });
     m.on("click", (event) => {
-      if (callbacks.current.editing)
+      if (callbacks.current.surveyDrawingMode === "draw_polygon") {
+        callbacks.current.onPolygonAddVertex?.(
+          event.lngLat.lat,
+          event.lngLat.lng,
+        );
+      } else if (callbacks.current.editing) {
         callbacks.current.onAdd?.(event.lngLat.lat, event.lngLat.lng);
+      }
     });
     m.on("dragstart", () => {
       userMoved.current = true;
@@ -250,6 +324,8 @@ export default function MapView({
       observer.disconnect();
       points.current.forEach((p) => p.remove());
       points.current = [];
+      polygonMarkers.current.forEach((p) => p.remove());
+      polygonMarkers.current = [];
       vessel.current?.remove();
       vessel.current = null;
       localMarker.current?.remove();
@@ -268,7 +344,13 @@ export default function MapView({
   ]);
   useEffect(() => {
     const m = map.current;
-    if (!m || !localPosition) return;
+    if (
+      !m ||
+      !localPosition ||
+      !Number.isFinite(localPosition.longitude) ||
+      !Number.isFinite(localPosition.latitude)
+    )
+      return;
     const coords: [number, number] = [
       localPosition.longitude,
       localPosition.latitude,
@@ -289,6 +371,45 @@ export default function MapView({
   useEffect(() => {
     const m = map.current;
     if (!m?.isStyleLoaded()) return;
+    const polygonFeatures: GeoJSON.Feature[] = [];
+    if (surveyPolygon.length >= 3) {
+      const ring = [
+        ...surveyPolygon.map((p) => [p.lon, p.lat]),
+        [surveyPolygon[0].lon, surveyPolygon[0].lat],
+      ];
+      polygonFeatures.push({
+        type: "Feature",
+        properties: {},
+        geometry: { type: "Polygon", coordinates: [ring] },
+      });
+    } else if (surveyPolygon.length === 2) {
+      polygonFeatures.push({
+        type: "Feature",
+        properties: {},
+        geometry: {
+          type: "LineString",
+          coordinates: surveyPolygon.map((p) => [p.lon, p.lat]),
+        },
+      });
+    }
+    (m.getSource("survey-polygon") as GeoJSONSource | undefined)?.setData(
+      collection(polygonFeatures),
+    );
+    (m.getSource("survey-turnaround") as GeoJSONSource | undefined)?.setData(
+      collection(
+        surveyTurnarounds.map(([a, b]) => ({
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [a.lon, a.lat],
+              [b.lon, b.lat],
+            ],
+          },
+        })),
+      ),
+    );
     (m.getSource("track") as GeoJSONSource).setData(
       collection(
         s.telemetry.track.length >= 2
@@ -321,17 +442,104 @@ export default function MapView({
           : [],
       ),
     );
-  }, [s.telemetry.track, waypoints, loaded]);
+  }, [s.telemetry.track, waypoints, surveyPolygon, surveyTurnarounds, loaded]);
+  useEffect(() => {
+    const m = map.current;
+    if (!m) return;
+    polygonMarkers.current.forEach((p) => p.remove());
+    polygonMarkers.current = [];
+    if (surveyDrawingMode === "none" || surveyPolygon.length === 0) return;
+
+    const vertexLabel = (index: number) =>
+      index < 26 ? String.fromCharCode(65 + index) : String(index + 1);
+
+    const created: maplibregl.Marker[] = [];
+    surveyPolygon.forEach((pt, i) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "polygon-vertex-marker";
+      el.textContent = vertexLabel(i);
+      el.setAttribute(
+        "aria-label",
+        `水域顶点 ${vertexLabel(i)}（拖动调整，右键删除）`,
+      );
+      el.title = "拖动调整顶点位置；右键删除顶点";
+      el.addEventListener("click", (e) => e.stopPropagation());
+      el.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        callbacks.current.onPolygonDeleteVertex?.(i);
+      });
+      const marker = new maplibregl.Marker({ element: el, draggable: true })
+        .setLngLat([pt.lon, pt.lat])
+        .addTo(m);
+      marker.on("dragend", () => {
+        const next = marker.getLngLat();
+        callbacks.current.onPolygonMoveVertex?.(i, next.lat, next.lng);
+      });
+      created.push(marker);
+
+      if (surveyDrawingMode === "edit_polygon" && surveyPolygon.length >= 3) {
+        const nextPt = surveyPolygon[(i + 1) % surveyPolygon.length];
+        const midLat = (pt.lat + nextPt.lat) / 2;
+        const midLon = (pt.lon + nextPt.lon) / 2;
+        const midEl = document.createElement("button");
+        midEl.type = "button";
+        midEl.className = "polygon-midpoint-marker";
+        midEl.textContent = "+";
+        midEl.setAttribute("aria-label", `在边 ${vertexLabel(i)} 后插入顶点`);
+        midEl.title = "点击在此边中点插入新顶点";
+        midEl.addEventListener("click", (e) => {
+          e.stopPropagation();
+          callbacks.current.onPolygonInsertVertex?.(i, midLat, midLon);
+        });
+        created.push(
+          new maplibregl.Marker({ element: midEl })
+            .setLngLat([midLon, midLat])
+            .addTo(m),
+        );
+      }
+    });
+    polygonMarkers.current = created;
+  }, [surveyPolygon, surveyDrawingMode, loaded]);
   useEffect(() => {
     const m = map.current;
     if (!m) return;
     points.current.forEach((p) => p.remove());
-    points.current = waypoints.map((w, i) => {
+    const collapseDense =
+      denseRouteMode && waypoints.length > 12 && !editing;
+    const indices = collapseDense
+      ? Array.from(
+          new Set(
+            [
+              0,
+              waypoints.length - 1,
+              ...(selectedWaypoint !== null &&
+              selectedWaypoint >= 0 &&
+              selectedWaypoint < waypoints.length
+                ? [selectedWaypoint]
+                : []),
+            ],
+          ),
+        )
+      : waypoints.map((_, i) => i);
+
+    points.current = indices.map((i) => {
+      const w = waypoints[i];
+      const isStart = collapseDense && i === 0;
+      const isEnd = collapseDense && i === waypoints.length - 1;
       const el = document.createElement("button");
       el.type = "button";
-      el.className = `waypoint-marker ${w.sample ? "sampling" : ""} ${selectedWaypoint === i ? "selected" : ""}`;
-      el.textContent = String(i + 1);
-      el.setAttribute("aria-label", `航点 ${i + 1}${w.sample ? "，采样" : ""}`);
+      el.className = `waypoint-marker ${w.sample ? "sampling" : ""} ${selectedWaypoint === i ? "selected" : ""} ${isStart || isEnd ? "route-endpoint" : ""}`;
+      el.textContent = isStart ? "起" : isEnd ? "终" : String(i + 1);
+      el.setAttribute(
+        "aria-label",
+        isStart
+          ? "走航起点"
+          : isEnd
+            ? "走航终点"
+            : `航点 ${i + 1}${w.sample ? "，采样" : ""}`,
+      );
       el.addEventListener("click", (event) => {
         event.stopPropagation();
         callbacks.current.onSelectWaypoint?.(i);
@@ -345,7 +553,7 @@ export default function MapView({
       });
       return marker;
     });
-  }, [waypoints, editing, selectedWaypoint, loaded]);
+  }, [waypoints, editing, denseRouteMode, selectedWaypoint, loaded]);
   useEffect(() => {
     const m = map.current;
     if (!m || selectedWaypoint == null) return;
@@ -385,17 +593,32 @@ export default function MapView({
     vessel.current.setLngLat([lon, lat]).setRotation(field(s, "heading") ?? 0);
     if (following) m.easeTo({ center: [lon, lat], duration: 250 });
   }, [lat, lon, gps, s, following, loaded]);
+  const mapInteractive = editing || surveyDrawingMode !== "none";
   return (
-    <div className={`map-shell ${editing ? "editing" : ""}`}>
+    <div className={`map-shell ${mapInteractive ? "editing" : ""}`}>
       <div
         ref={container}
         className="map-canvas"
-        aria-label={editing ? "航线规划地图，点击添加航点" : "无人船航行地图"}
+        aria-label={
+          surveyDrawingMode === "draw_polygon"
+            ? "水域扫描地图，点击地图添加水域顶点"
+            : surveyDrawingMode === "edit_polygon"
+              ? "水域扫描地图，拖动顶点调整水域边界"
+              : editing
+                ? "航线规划地图，点击添加航点"
+                : "无人船航行地图"
+        }
       />
       <div className="map-overlay-top-left">
         <div className="map-tag">
           <Crosshair size={14} />
-          {editing ? "点击地图添加航点 · 拖动调整位置" : "WGS 84"}
+          {surveyDrawingMode === "draw_polygon"
+            ? "点击地图添加水域顶点 · 至少 3 点"
+            : surveyDrawingMode === "edit_polygon"
+              ? "拖动顶点调整水域 · 点击边中点加点 · 右键删点"
+              : editing
+                ? "点击地图添加航点 · 拖动调整位置"
+                : "WGS 84"}
           {preferences.offline && <span>离线缓存</span>}
           {!preferences.offline &&
             preferences.mapEnabled &&

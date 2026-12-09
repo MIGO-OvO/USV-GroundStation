@@ -544,18 +544,28 @@ impl Engine {
             return Err("等待任务传输完成".into());
         }
         let mission = &self.mission.snapshot;
+        let is_underway = mission
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.kind == Some(crate::mission::MissionKind::UnderwaySurvey));
         let planned_sampling = mission
             .draft
             .as_ref()
             .is_some_and(|draft| draft.waypoints.iter().any(|waypoint| waypoint.sample));
         if planned_sampling
+            || is_underway
             || mission
                 .items
                 .iter()
                 .any(|item| item.command == 42702 && item.params[0] == 1.0)
         {
             if !mission.verified {
-                return Err("先回读飞控中的采样航线".into());
+                return Err(if is_underway {
+                    "先回读飞控中的走航航线"
+                } else {
+                    "先回读飞控中的采样航线"
+                }
+                .into());
             }
             if !self.telemetry.payload_online(now) {
                 return Err("等待载荷遥测".into());

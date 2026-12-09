@@ -86,7 +86,9 @@ MANUAL=0、HOLD=4、LOITER=5、AUTO=10、RTL=11。模式请求使用 176，param
 
 上传 ACK 到达且所有任务项已被请求后，下载并比较所有可执行项。飞控 `AP_Mission.cpp:825` 会用当前 home 合成第 0 项，因此该项不比较规划坐标。普通航点采用整数坐标，允许一个 1e-7 度单位误差。任务下载完整并不证明采样闭环完成。
 
-AUTO 执行或继续当前飞控任务。已知含采样项的任务需通过回读，同时收到新鲜的载荷空闲、分光有效和基线状态。LOITER 用于暂停航行并定点驻留，要求新鲜定位。“停止任务与采样”分别下发 HOLD 与载荷全 STOP，保留飞控任务进度。
+AUTO 执行或继续当前飞控任务。已知含采样项（`waypoint_sampling`）或标记为连续走航采样（`underway_survey`）的任务需通过回读，同时收到新鲜的载荷空闲、分光有效（`USV_ADS=3` & `USV_VLD=1`）和基线状态（`USV_BSET=1`）；纯航行（`navigation`）仅校验定位与安全状态。连续走航任务上传纯导航点（禁止插入 `42702`），进入 AUTO 后船端自动开启任务级连续进样泵，地面站通过 `31015/31016` 启停连续走航采集。LOITER 用于暂停航行并定点驻留，要求新鲜定位（运行 `AUTO` 连续走航时切出将同步结束走航与任务级进样泵）。“停止任务与采样”分别下发 HOLD 与载荷全 STOP，保留飞控任务进度。
+
+水域扫描航线参考 QGC `SurveyComplexItem`（平行测线、旋转角、4 角入水点、隔行扫描、90° 十字交叉复扫与可选外扩掉头）并结合水面安全规则（岸线安全内缩、凹多边形水域内裁剪与转弯避障）生成不超过 500 个航点的覆盖路线。
 
 ## ROS Web
 
@@ -94,7 +96,7 @@ Rust HTTP client 复用以下接口：
 
 - `/api/config`、`/api/calibration/offsets`、`/api/manual/status`
 - `/api/data/missions`、`/api/data/mission/<id>?view=data-center`、`/<id>/samples`
-- `/<id>/archive`、`/<id>/raw.csv`、`/<id>/csv`
+- `/<id>/archive`、`/<id>/raw.csv`、`/<id>/track.csv`、`/<id>/csv`
 - `/api/diagnostics/link`、`system`、`events`、`history`、`export`
 - `/api/map/config`、`/api/map/tile/{style}/{z}/{x}/{y}.png?v=3`
 
@@ -102,7 +104,7 @@ JSON 保留 ROS 的 success/data envelope。原始归档直接保存 HTTP 字节
 
 点采样先用当前配置通道调用 `POST /api/recording/name`，body 为 `{"name":"湖心"}`。成功后将 `data.token` 放入 `31010.param1`，其余物理命令、session/request 及准入流程不变。token 范围为 `1..2^24-1`，可被 MAVLink float32 精确传递；船端保留最近 64 个名称，未知 token 拒绝启动。名称准备期间取消、STOP 或连接身份变化会取消待发送的启动。
 
-上传航点任务和进入 AUTO 前，通过 `POST /api/recording/mission` 保存整个任务名称。ROS 将名称、采样开始时间和 `waypoint_seq` 固定到本次采样 context。下载优先采用服务端 UTF-8 `Content-Disposition` 文件名，保存前校验路径和 Windows 文件名字符；已有同名文件继续使用独占创建避免覆盖。
+上传航点任务、进入 AUTO 及独立启动走航（`31015`）前，通过 `POST /api/recording/mission` 保存整个任务名称。ROS 将名称、采样开始时间和 `waypoint_seq` 固定到本次采样 context。下载优先采用服务端 UTF-8 `Content-Disposition` 文件名，保存前校验路径和 Windows 文件名字符；已有同名文件继续使用独占创建避免覆盖。
 
 ## 诊断时间
 

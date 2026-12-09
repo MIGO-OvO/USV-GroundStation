@@ -70,10 +70,16 @@ export default function DataCenter({
             {list.map((m, i) => {
               const item = object(m),
                 id = String(item.mission_id ?? item.id ?? "");
+              const summary = object(item.summary);
+              const count =
+                typeof summary.sample_count === "number"
+                  ? ` · ${summary.sample_count} 记录`
+                  : "";
               return (
                 id && (
                   <option key={id || i} value={id}>
                     {String(item.name ?? item.title ?? id)}
+                    {count}
                   </option>
                 )
               );
@@ -93,6 +99,13 @@ export default function DataCenter({
         >
           <Download size={15} />
           原始 CSV
+        </button>
+        <button
+          disabled={!mission || busy}
+          onClick={() => void download("track.csv")}
+        >
+          <Download size={15} />
+          轨迹 CSV
         </button>
         <button
           disabled={!mission || busy}

@@ -5,6 +5,8 @@ use usv_core::{
 fn draft() -> MissionDraft {
     MissionDraft {
         version: 1,
+        name: None,
+        kind: None,
         waypoints: vec![
             Waypoint {
                 lat: 25.314167,
@@ -193,4 +195,59 @@ fn actual_home_can_differ_while_executable_waypoints_must_match() {
             .unwrap();
     }
     assert!(m.snapshot.verified);
+}
+
+#[test]
+fn underway_survey_rejects_waypoint_sampling_flag() {
+    let mut d = draft();
+    d.kind = Some(MissionKind::UnderwaySurvey);
+    assert!(d.build().is_err());
+
+    for w in &mut d.waypoints {
+        w.sample = false;
+    }
+    let items = d.build().unwrap();
+    assert!(items.iter().all(|i| i.command == 16));
+}
+
+#[test]
+fn upload_preserves_mission_kind_and_name_after_readback() {
+    let mut d = MissionDraft {
+        version: 1,
+        name: Some("东湖走航".into()),
+        kind: Some(MissionKind::UnderwaySurvey),
+        waypoints: vec![
+            Waypoint {
+                lat: 25.314167,
+                lon: 110.412778,
+                altitude: 0.0,
+                sample: false,
+                timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+            },
+            Waypoint {
+                lat: 25.3145,
+                lon: 110.4132,
+                altitude: 0.0,
+                sample: false,
+                timeout_s: DEFAULT_SAMPLE_TIMEOUT_S,
+            },
+        ],
+    };
+    d.waypoints[0].sample = false;
+    let items = d.build().unwrap();
+    let mut m = MissionManager::default();
+    m.start_upload(d.clone(), (1, 1), (254, 190), 0).unwrap();
+    for i in 0..items.len() {
+        m.on_message(&request(i as u16), 100 + i as u64).unwrap();
+    }
+    m.on_message(&ack(), 200).unwrap();
+    m.on_message(&count(items.len() as u16), 300).unwrap();
+    for i in &items {
+        m.on_message(&i.message(254, 190, true).unwrap(), 400 + i.seq as u64)
+            .unwrap();
+    }
+    assert!(m.snapshot.verified);
+    let verified_draft = m.snapshot.draft.unwrap();
+    assert_eq!(verified_draft.name.as_deref(), Some("东湖走航"));
+    assert_eq!(verified_draft.kind, Some(MissionKind::UnderwaySurvey));
 }

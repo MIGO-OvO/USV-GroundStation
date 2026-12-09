@@ -98,6 +98,30 @@ export interface Diagnostic {
   session: number | null;
   detail: unknown;
 }
+export type MissionKind =
+  | "underway_survey"
+  | "waypoint_sampling"
+  | "navigation";
+export type SurveyEntryCorner =
+  | "top_left"
+  | "top_right"
+  | "bottom_left"
+  | "bottom_right";
+export type SurveyDensityPreset = "dense" | "medium" | "sparse" | "custom";
+export interface GeoPoint {
+  lat: number;
+  lon: number;
+}
+export interface SurveyPlan {
+  polygon: GeoPoint[];
+  spacing_m: number;
+  angle_deg: number;
+  inward_margin_m: number;
+  turnaround_m: number;
+  entry_corner: SurveyEntryCorner;
+  alternate_transects: boolean;
+  refly_90_deg: boolean;
+}
 export interface Waypoint {
   lat: number;
   lon: number;
@@ -108,6 +132,8 @@ export interface Waypoint {
 export interface MissionDraft {
   version: 1;
   name?: string;
+  kind?: MissionKind;
+  survey?: SurveyPlan;
   waypoints: Waypoint[];
 }
 export interface MissionItem {

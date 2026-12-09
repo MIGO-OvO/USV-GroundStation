@@ -98,3 +98,38 @@ it("renders immediate telemetry before the map load event and after style recrea
     features: [],
   });
 });
+
+it("updates survey-polygon and survey-turnaround GeoJSON layers cleanly", () => {
+  const preferences: Preferences = {
+    rosUrl: "",
+    mapSource: "google",
+    mapStyle: "gsatellite",
+    offline: true,
+    theme: "light",
+    mapEnabled: false,
+  };
+  const snapshot = structuredClone(emptySnapshot);
+  render(
+    <MapView
+      snapshot={snapshot}
+      preferences={preferences}
+      surveyPolygon={[
+        { lat: 25.31, lon: 110.41 },
+        { lat: 25.31, lon: 110.42 },
+        { lat: 25.32, lon: 110.42 },
+      ]}
+      surveyTurnarounds={[
+        [
+          { lat: 25.31, lon: 110.409 },
+          { lat: 25.31, lon: 110.41 },
+        ],
+      ]}
+    />,
+  );
+  const polyCall = maps[0].sources["survey-polygon"].setData.mock.calls.at(-1)?.[0];
+  expect(polyCall.features).toHaveLength(1);
+  expect(polyCall.features[0].geometry.type).toBe("Polygon");
+  expect(polyCall.features[0].geometry.coordinates[0]).toHaveLength(4);
+  const turnCall = maps[0].sources["survey-turnaround"].setData.mock.calls.at(-1)?.[0];
+  expect(turnCall.features).toHaveLength(1);
+});
