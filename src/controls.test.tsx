@@ -410,3 +410,39 @@ it("confirms and dispatches Cockpit live SetSpeed (178) when allowed and disable
     confirmed: true,
   });
 });
+
+it("structures Sampling payload controls by active mission kind and separates point vs survey flows", () => {
+  localStorage.setItem(
+    "usv.mission",
+    JSON.stringify({
+      version: 1,
+      name: "东湖走航",
+      kind: "underway_survey",
+      waypoints: [
+        { lat: 25.314, lon: 110.412, altitude: 0, sample: false, timeout_s: 1800 },
+      ],
+    }),
+  );
+  mock.snapshot.link = "connected";
+  mock.snapshot.payload_online = true;
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.actions = mock.snapshot.actions.map((a) => ({ ...a, allowed: true }));
+
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: /^采样$/ }));
+
+  expect(screen.getByRole("tab", { name: "连续走航" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("button", { name: "启动走航" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "停止走航" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "停止采样及输出" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "归零校准" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "点采样" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "暂停采样" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("tab", { name: "定点单采" }));
+  expect(screen.getByRole("button", { name: "点采样" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "暂停采样" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "恢复采样" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "停止采样及输出" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "启动走航" })).toBeNull();
+});

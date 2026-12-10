@@ -13,6 +13,8 @@ import {
   OctagonAlert,
   ArrowRight,
   Battery,
+  Check,
+  Circle,
   Satellite,
   X,
   ShieldCheck,
@@ -342,22 +344,49 @@ function Cockpit({
             {needsPayloadChecklist && (
               <ul className="preflight-checklist" aria-label="走航与采样就绪检查">
                 <li className={s.mission.verified ? "ready" : "pending"}>
-                  <span>{s.mission.verified ? "✓" : "○"} 航线回读</span>
+                  <span className="preflight-label">
+                    {s.mission.verified ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Circle size={10} aria-hidden="true" />
+                    )}
+                    航线回读
+                  </span>
                   {!s.mission.verified && (
-                    <button type="button" className="text-button" onClick={onPlan}>
-                      去规划
+                    <button
+                      type="button"
+                      className="text-button"
+                      title="前往航线页上传并回读校验"
+                      onClick={onPlan}
+                    >
+                      规划
                     </button>
                   )}
                 </li>
                 <li className={gpsReady ? "ready" : "pending"}>
-                  <span>{gpsReady ? "✓" : "○"} GPS 定位</span>
+                  <span className="preflight-label">
+                    {gpsReady ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Circle size={10} aria-hidden="true" />
+                    )}
+                    GPS 定位
+                  </span>
                 </li>
                 <li className={spectroReady ? "ready" : "pending"}>
-                  <span>{spectroReady ? "✓" : "○"} 分光有效</span>
+                  <span className="preflight-label">
+                    {spectroReady ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Circle size={10} aria-hidden="true" />
+                    )}
+                    分光有效
+                  </span>
                   {!spectroReady && startSpectroAllowed && (
                     <button
                       type="button"
                       className="text-button"
+                      title="启动分光采集"
                       onClick={() =>
                         void send({
                           type: "payload",
@@ -368,16 +397,24 @@ function Cockpit({
                         })
                       }
                     >
-                      启动分光
+                      启动
                     </button>
                   )}
                 </li>
                 <li className={baselineReady ? "ready" : "pending"}>
-                  <span>{baselineReady ? "✓" : "○"} 基线设置</span>
+                  <span className="preflight-label">
+                    {baselineReady ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Circle size={10} aria-hidden="true" />
+                    )}
+                    基线设置
+                  </span>
                   {!baselineReady && setBaselineAllowed && (
                     <button
                       type="button"
                       className="text-button"
+                      title="设置分光基线"
                       onClick={() =>
                         void send({
                           type: "payload",
@@ -388,10 +425,26 @@ function Cockpit({
                         })
                       }
                     >
-                      设基线
+                      设置
                     </button>
                   )}
                 </li>
+                {activeKind === "underway_survey" && (
+                  <li className={status === 14 ? "ready" : "pending"}>
+                    <span className="preflight-label">
+                      {status === 14 ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : (
+                        <Circle size={10} aria-hidden="true" />
+                      )}
+                      {status === 8
+                        ? "走航预准备中"
+                        : status === 14
+                          ? "走航就绪"
+                          : "走航预准备（先 31015 再切 AUTO）"}
+                    </span>
+                  </li>
+                )}
               </ul>
             )}
           </section>
@@ -800,6 +853,7 @@ export default function App() {
   const headerBattery = field(s, "battery_percent");
   const headerVoltage = field(s, "battery_voltage");
   const headerPayloadStat = s.payload_online ? field(s, "USV_STAT") : null;
+  const samplingMissionKind = effectiveMissionKind(s.mission.draft ?? draft);
   return (
     <div className={`app-shell${locationError ? " has-location-warning" : ""}`}>
       <header
@@ -971,6 +1025,7 @@ export default function App() {
             samplingConfig={samplingConfig}
             series={series}
             onRequest={openRequest}
+            missionKind={samplingMissionKind}
           />
         )}
         {workspace === "diagnostics" && (

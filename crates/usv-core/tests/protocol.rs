@@ -796,6 +796,18 @@ fn underway_survey_auto_requires_verified_route_and_ready_payload() {
     e.telemetry.put("USV_ADS", 3.0, 100, 191);
     assert!(e.snapshot(100).navigation.auto);
     assert!(e.intent(auto(), 100).is_ok());
+
+    e.telemetry.put("USV_STAT", 8.0, 100, 191);
+    assert!(!e.snapshot(100).navigation.auto);
+    assert_eq!(
+        e.intent(auto(), 100).unwrap_err(),
+        "等待走航预准备完成后再启动 AUTO"
+    );
+
+    e.telemetry.put("USV_STAT", 14.0, 100, 191);
+    e.flight.clear();
+    assert!(e.snapshot(100).navigation.auto);
+    assert!(e.intent(auto(), 100).is_ok());
 }
 
 #[test]
@@ -830,9 +842,11 @@ fn live_set_speed_sends_178_and_does_not_block_subsequent_mode() {
     assert_eq!(e.flight.last().unwrap().state, "created");
     e.flight.last_mut().unwrap().state = "sent".into();
 
-    let mut ack_hdr = MavHeader::default();
-    ack_hdr.system_id = 1;
-    ack_hdr.component_id = 1;
+    let ack_hdr = MavHeader {
+        system_id: 1,
+        component_id: 1,
+        ..Default::default()
+    };
     e.ingest(
         ack_hdr,
         WireMessage::Command(commands::MavMessage::COMMAND_ACK(
@@ -1158,4 +1172,86 @@ fn unacknowledged_task_and_uncertain_ros_radio_and_cleanup_failed_stay_locked() 
     ingest_event(&mut e3, &stop3, "request", "accepted", 1, 310);
     ingest_payload_telemetry(&mut e3, 0.0, 320);
     assert!(!e3.safety.outputs_unknown);
+}
+
+#[test]
+fn standard_ack_persists_observed_evidence_without_completing_request() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    let id = send(&mut e, 31010, 100);
+    let ack = commands::MavMessage::COMMAND_ACK(commands::COMMAND_ACK_DATA {
+        command: 31010,
+        result: 0,
+        target_system: 254,
+        target_component: 190,
+        ..Default::default()
+    })
+    .into();
+    e.ingest(header(191), ack, 200);
+    let r = e.records.iter().find(|r| r.id == id).unwrap();
+    assert!(!r.receipt);
+    assert_eq!(r.state, RequestState::Created);
+    let obs = r
+        .observed_ack
+        .as_ref()
+        .expect("observed_ack should be recorded");
+    assert_eq!(obs.at_ms, 200);
+    assert_eq!(obs.result, 0);
+    assert_eq!(obs.clock_id, r.clock_id);
+
+    drop(e);
+    let store = IdentityStore::open(&d.path().join("identity.sqlite")).unwrap();
+    let loaded = store.load().unwrap();
+    let persisted = loaded.iter().find(|r| r.id == id).unwrap();
+    assert!(!persisted.receipt);
+    assert_eq!(persisted.state, RequestState::Created);
+    let persisted_obs = persisted
+        .observed_ack
+        .as_ref()
+        .expect("observed_ack should persist across restart");
+    assert_eq!(persisted_obs.at_ms, 200);
+    assert_eq!(persisted_obs.result, 0);
+}
+
+#[test]
+fn standard_ack_after_fast_single_step_usve1_records_on_latest_only() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    let old_id = send(&mut e, 31017, 100);
+    ingest_event(&mut e, &old_id, "request", "accepted", 1, 150);
+    e.records[0].retired = true;
+
+    // Wait beyond 31017 timeout (5000ms) so old record is out of window.
+    e.ingest(header(1), heartbeat(1), 10000);
+    e.ingest(header(191), heartbeat(191), 10000);
+    for (name, value) in [
+        ("USV_PROTO", 1.0),
+        ("USV_STAT", 0.0),
+        ("USV_VLD", 1.0),
+        ("USV_BSET", 1.0),
+        ("USV_VOLT", 1.2),
+    ] {
+        e.telemetry.put(name, value, 10000, 191);
+    }
+    let new_id = send(&mut e, 31017, 10000);
+    ingest_event(&mut e, &new_id, "request", "accepted", 1, 10040);
+    let ack = commands::MavMessage::COMMAND_ACK(commands::COMMAND_ACK_DATA {
+        command: 31017,
+        result: 0,
+        target_system: 254,
+        target_component: 190,
+        ..Default::default()
+    })
+    .into();
+    e.ingest(header(191), ack, 10090);
+
+    let old_rec = e.records.iter().find(|r| r.id == old_id).unwrap();
+    let new_rec = e.records.iter().find(|r| r.id == new_id).unwrap();
+    assert!(old_rec.observed_ack.is_none());
+    let obs = new_rec
+        .observed_ack
+        .as_ref()
+        .expect("latest 31017 should record observed_ack even after fast USVE1");
+    assert_eq!(obs.at_ms, 10090);
+    assert_eq!(obs.result, 0);
 }

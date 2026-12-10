@@ -1,7 +1,9 @@
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  CheckCircle2,
   Compass,
   Download,
   Upload,
@@ -14,7 +16,7 @@ import {
   Square,
   Undo2,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   GeoPoint,
   MissionDraft,
@@ -122,6 +124,34 @@ function formatDuration(seconds: number): string {
 function formatArea(areaM2: number): string {
   if (areaM2 >= 10_000) return `${(areaM2 / 10_000).toFixed(2)} 公顷`;
   return `${Math.round(areaM2)} m²`;
+}
+
+function sameOptionalSpeed(a?: number, b?: number): boolean {
+  if (a === undefined || a === null) return b === undefined || b === null;
+  return b !== undefined && b !== null && Math.abs(a - b) <= 1e-3;
+}
+
+function missionDraftsMatch(
+  localDraft: MissionDraft,
+  verifiedDraft: MissionDraft,
+): boolean {
+  if (
+    effectiveMissionKind(localDraft) !== effectiveMissionKind(verifiedDraft) ||
+    !sameOptionalSpeed(localDraft.speed_mps, verifiedDraft.speed_mps) ||
+    localDraft.waypoints.length !== verifiedDraft.waypoints.length
+  ) {
+    return false;
+  }
+  return localDraft.waypoints.every((w, i) => {
+    const v = verifiedDraft.waypoints[i];
+    return (
+      Math.abs(w.lat - v.lat) <= 1e-6 &&
+      Math.abs(w.lon - v.lon) <= 1e-6 &&
+      w.sample === v.sample &&
+      (!w.sample || w.timeout_s === v.timeout_s) &&
+      sameOptionalSpeed(w.speed_mps, v.speed_mps)
+    );
+  });
 }
 
 const ENTRY_CORNER_LABELS: { key: SurveyEntryCorner; label: string }[] = [
@@ -337,7 +367,37 @@ export default function Planner({
   const activeSelected =
     selected !== null && selected < draft.waypoints.length ? selected : null;
   const samplingCount = draft.waypoints.filter((w) => w.sample).length;
+  const isMissionBusy = ["uploading", "awaiting_count", "reading"].includes(
+    s.mission.state,
+  );
+  const isMissionVerified = s.mission.state === "verified" && s.mission.verified;
+  const isMissionDownloaded = s.mission.state === "downloaded";
+  const isMissionFailed = s.mission.state === "failed";
   const showSyncStatus = s.mission.state !== "idle" || s.mission.total > 0;
+  const prevMissionState = useRef<string>(s.mission.state);
+  useEffect(() => {
+    const prev = prevMissionState.current;
+    const next = s.mission.state;
+    prevMissionState.current = next;
+    const wasBusy =
+      prev === "uploading" || prev === "awaiting_count" || prev === "reading";
+    if (!wasBusy || prev === next) return;
+    if (next === "verified" && s.mission.verified) {
+      const count = s.mission.draft?.waypoints.length ?? draft.waypoints.length;
+      notify(`任务上传成功，已逐项回读一致（${count} 个航点）`);
+    } else if (next === "downloaded") {
+      notify("飞控任务已完整下载");
+    } else if (next === "failed") {
+      notify(s.mission.detail || "任务上传或回读校验失败", true);
+    }
+  }, [
+    s.mission.state,
+    s.mission.verified,
+    s.mission.detail,
+    s.mission.draft,
+    draft.waypoints.length,
+    notify,
+  ]);
   const isPolygonSurveyView =
     activeKind === "underway_survey" && underwayTab === "survey";
   const surveyBlocked =
@@ -354,6 +414,10 @@ export default function Planner({
         ? draft.waypoints
         : draft.waypoints.map((w) => ({ ...w, sample: false })),
   };
+  const draftDirty =
+    isMissionVerified &&
+    s.mission.draft !== null &&
+    !missionDraftsMatch(uploadDraft, s.mission.draft);
 
   const densityPreset = densityPresetForSpacing(surveyPlan.spacing_m);
   const allSampleChecked =
@@ -419,12 +483,64 @@ export default function Planner({
             )}
             {showSyncStatus && (
               <span
-                className="planner-sync-pill"
-                title={s.mission.detail || undefined}
+                role="status"
+                className={`planner-sync-pill ${
+                  isMissionBusy
+                    ? "is-busy"
+                    : isMissionVerified
+                      ? draftDirty
+                        ? "is-dirty"
+                        : "is-verified"
+                      : isMissionDownloaded
+                        ? "is-downloaded"
+                        : isMissionFailed
+                          ? "is-failed"
+                          : ""
+                }`}
+                title={
+                  isMissionVerified
+                    ? draftDirty
+                      ? "本地航线或航速已改动，需重新上传并校验后生效"
+                      : `已逐项回读一致 · ${s.mission.draft?.waypoints.length ?? 0} 航点`
+                    : s.mission.detail || undefined
+                }
               >
-                <span>{stateText[s.mission.state] ?? s.mission.state}</span>
-                {s.mission.total > 0 && (
-                  <progress max={s.mission.total} value={s.mission.completed} />
+                {isMissionBusy ? (
+                  <>
+                    <span>{stateText[s.mission.state] ?? s.mission.state}</span>
+                    {s.mission.total > 0 && (
+                      <>
+                        <span className="planner-sync-count">
+                          {s.mission.completed}/{s.mission.total}
+                        </span>
+                        <progress max={s.mission.total} value={s.mission.completed} />
+                      </>
+                    )}
+                  </>
+                ) : isMissionVerified ? (
+                  draftDirty ? (
+                    <>
+                      <AlertCircle size={13} aria-hidden="true" />
+                      <span>草稿已修改 · 待重传</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 size={13} aria-hidden="true" />
+                      <span>任务上传成功</span>
+                    </>
+                  )
+                ) : isMissionDownloaded ? (
+                  <>
+                    <CheckCircle2 size={13} aria-hidden="true" />
+                    <span>任务已下载</span>
+                  </>
+                ) : isMissionFailed ? (
+                  <>
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span>传输失败</span>
+                  </>
+                ) : (
+                  <span>{stateText[s.mission.state] ?? s.mission.state}</span>
                 )}
               </span>
             )}

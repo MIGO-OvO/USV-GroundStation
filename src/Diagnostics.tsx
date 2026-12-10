@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   Download,
   Filter,
+  Pause,
+  Play,
   RefreshCw,
   Circle,
   CheckCircle2,
@@ -14,10 +16,22 @@ import type {
   Diagnostic,
   Notify,
 } from "./types";
-import { commands, requestLabel, time } from "./format";
+import {
+  commands,
+  isTaskCommand,
+  mavResultText,
+  requestLabel,
+  time,
+} from "./format";
 import { call, useRos, unpack, object, native } from "./backend";
 import { Empty } from "./ui";
 import { useRosTransport } from "./rosAccess";
+
+interface AckEvidence {
+  at_ms: number;
+  clock_id: string;
+  result?: number;
+}
 
 export function Timeline({
   r,
@@ -26,13 +40,38 @@ export function Timeline({
   r: RequestRecord;
   diagnostics: Diagnostic[];
 }) {
-  const ack = diagnostics.find(
-    (d) =>
-      d.kind === "ack_unattributed" &&
-      Array.isArray(object(d.detail).candidate_requests) &&
-      (object(d.detail).candidate_requests as unknown[]).includes(r.id),
-  );
-  const steps = [
+  const fallbackAck = r.observed_ack
+    ? undefined
+    : diagnostics.find(
+        (d) =>
+          d.kind === "ack_unattributed" &&
+          Array.isArray(object(d.detail).candidate_requests) &&
+          (object(d.detail).candidate_requests as unknown[]).includes(r.id),
+      );
+  const ack: AckEvidence | undefined = r.observed_ack
+    ? {
+        at_ms: r.observed_ack.at_ms,
+        clock_id: r.observed_ack.clock_id,
+        result: r.observed_ack.result,
+      }
+    : fallbackAck
+      ? {
+          at_ms: fallbackAck.mono_ms,
+          clock_id: fallbackAck.clock_id,
+          result:
+            typeof object(fallbackAck.detail).result === "number"
+              ? (object(fallbackAck.detail).result as number)
+              : undefined,
+        }
+      : undefined;
+  const hasTaskStages =
+    isTaskCommand(r.command) ||
+    r.timeline.some((t) => t.name === "progress" || t.name === "terminal");
+  const steps: {
+    title: string;
+    stage: RequestRecord["timeline"][number] | undefined;
+    ack?: AckEvidence;
+  }[] = [
     {
       title: "UI 意图 / Rust 创建",
       stage: r.timeline.find((t) => t.name === "created"),
@@ -40,9 +79,19 @@ export function Timeline({
     { title: "MAVLink 发送", stage: r.timeline.find((t) => t.name === "sent") },
     { title: "标准 ACK", stage: undefined, ack },
     { title: "关联接单", stage: r.timeline.find((t) => t.name === "request") },
-    { title: "设备进度", stage: r.timeline.find((t) => t.name === "progress") },
-    { title: "终态事件", stage: r.timeline.find((t) => t.name === "terminal") },
   ];
+  if (hasTaskStages) {
+    steps.push(
+      {
+        title: "设备进度",
+        stage: r.timeline.find((t) => t.name === "progress"),
+      },
+      {
+        title: "终态事件",
+        stage: r.timeline.find((t) => t.name === "terminal"),
+      },
+    );
+  }
   return (
     <div className="command-timeline">
       <div className="timeline-heading">
@@ -55,12 +104,26 @@ export function Timeline({
         </div>
         <span className={`state ${r.state}`}>{requestLabel(r)}</span>
       </div>
-      <ol className="timeline-stages">
+      <ol
+        className={
+          hasTaskStages ? "timeline-stages" : "timeline-stages compact"
+        }
+      >
         {steps.map((step) => {
           const known = !!step.stage || !!step.ack;
-          const ackOnly = !step.stage && !!step.ack;
-          const at = step.stage?.at_ms ?? step.ack?.mono_ms;
+          const ackOnly = !step.stage && !!step.ack && !r.receipt;
+          const at = step.stage?.at_ms ?? step.ack?.at_ms;
           const clock = step.stage?.clock_id ?? step.ack?.clock_id;
+          const ackResultLabel =
+            step.ack?.result != null
+              ? (mavResultText[step.ack.result] ?? `result=${step.ack.result}`)
+              : null;
+          const timeText =
+            at !== undefined
+              ? clock === r.clock_id
+                ? `本机 +${((at - r.created_ms) / 1000).toFixed(3)} s`
+                : "来自另一次应用运行，时钟不同"
+              : "无接收证据";
           return (
             <li
               key={step.title}
@@ -76,11 +139,7 @@ export function Timeline({
                     (step.ack ? "收到同命令 ACK，无法关联请求身份" : "未确认")}
                 </span>
                 <small>
-                  {at !== undefined
-                    ? clock === r.clock_id
-                      ? `本机 +${((at - r.created_ms) / 1000).toFixed(3)} s`
-                      : "来自另一次应用运行，时钟不同"
-                    : "无接收证据"}
+                  {ackResultLabel ? `${ackResultLabel} · ${timeText}` : timeText}
                 </small>
               </div>
             </li>
@@ -113,8 +172,7 @@ export function Timeline({
         </table>
       </details>
       <p className="caption">
-        时间线使用相同 clock_id
-        的本机接收时钟。Jetson、路由器和飞控阶段缺失时保持未确认。
+        时间线使用相同 clock_id 的本机接收时钟。单步控制命令以关联接单为完成依据；点采样、归零校准、走航等长时任务另含设备进度与终态事件。Jetson、路由器和飞控阶段缺失时保持未确认。
       </p>
     </div>
   );
@@ -129,6 +187,46 @@ function identity(d: Diagnostic) {
     command: d.command ?? ev.command ?? detail.command,
   };
 }
+
+const PacketRow = memo(function PacketRow({ d }: { d: Diagnostic }) {
+  const [open, setOpen] = useState(false);
+  const id = identity(d);
+  return (
+    <tr>
+      <td className="numeric">
+        {time(d.unix_ms)}
+        <small>{d.mono_ms} ms</small>
+      </td>
+      <td>
+        <span className={`direction ${d.direction}`}>
+          {d.direction.toUpperCase()}
+        </span>
+      </td>
+      <td>
+        {d.system ?? "本机"} / {d.component ?? ""}
+      </td>
+      <td>
+        {d.message_id ?? ""}{" "}
+        {d.mav_sequence != null && <small>seq {d.mav_sequence}</small>}
+      </td>
+      <td className="numeric">
+        {String(id.command ?? "")}
+        <small>
+          {id.session != null ? `${id.session}/${id.request}` : ""}
+        </small>
+      </td>
+      <td>
+        <details
+          open={open}
+          onToggle={(e) => setOpen(e.currentTarget.open)}
+        >
+          <summary>{d.kind}</summary>
+          {open && <pre>{JSON.stringify(d.detail, null, 2)}</pre>}
+        </details>
+      </td>
+    </tr>
+  );
+});
 export default function Diagnostics({
   s,
   preferences,
@@ -149,6 +247,9 @@ export default function Diagnostics({
   const [direction, setDirection] = useState("all");
   const [period, setPeriod] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [frozenDiagnostics, setFrozenDiagnostics] = useState<
+    Diagnostic[] | null
+  >(null);
   const link = useRos(
     preferences.rosUrl,
     "/api/diagnostics/link",
@@ -167,8 +268,9 @@ export default function Diagnostics({
     tab === "jetson",
     3000,
   );
+  const activeDiagnostics = frozenDiagnostics ?? s.diagnostics;
   const record = s.requests.find((r) => r.id === selected) ?? s.requests.at(-1);
-  const errorCount = s.diagnostics.filter((d) =>
+  const errorCount = activeDiagnostics.filter((d) =>
     /rejected|invalid|timeout|lost|failed|deferred/.test(d.kind),
   ).length;
   const linkObj = object(unpack(link.data));
@@ -180,7 +282,7 @@ export default function Diagnostics({
   const automationSys = object(systemObj.automation);
   const hasJetsonSummary =
     Object.keys(linkObj).length > 0 || Object.keys(latestSys).length > 0;
-  const rows = s.diagnostics.filter(
+  const rows = activeDiagnostics.filter(
     (d) =>
       (!errors ||
         /rejected|invalid|timeout|lost|failed|deferred/.test(d.kind)) &&
@@ -261,7 +363,9 @@ export default function Diagnostics({
               <div className="section-heading">
                 <h2>结构化通信记录</h2>
                 <span className="caption">
-                  最近 {s.diagnostics.length} 条 · 无效帧 {s.rejected_frames}
+                  最近 {activeDiagnostics.length} 条 · 无效帧{" "}
+                  {s.rejected_frames}
+                  {frozenDiagnostics ? " · 已暂停刷新" : ""}
                 </span>
               </div>
               <div className="diagnostic-filters">
@@ -301,6 +405,27 @@ export default function Diagnostics({
                   />
                   仅异常{errorCount > 0 ? ` (${errorCount})` : ""}
                 </label>
+                <button
+                  type="button"
+                  className={frozenDiagnostics ? "active" : ""}
+                  onClick={() =>
+                    setFrozenDiagnostics((prev) =>
+                      prev ? null : [...s.diagnostics],
+                    )
+                  }
+                >
+                  {frozenDiagnostics ? (
+                    <>
+                      <Play size={14} />
+                      恢复实时
+                    </>
+                  ) : (
+                    <>
+                      <Pause size={14} />
+                      暂停列表
+                    </>
+                  )}
+                </button>
               </div>
               <div className="table-scroll packets">
                 <table>
@@ -315,45 +440,9 @@ export default function Diagnostics({
                     </tr>
                   </thead>
                   <tbody>
-                    {rows.map((d) => {
-                      const id = identity(d);
-                      return (
-                        <tr key={d.index}>
-                          <td className="numeric">
-                            {time(d.unix_ms)}
-                            <small>{d.mono_ms} ms</small>
-                          </td>
-                          <td>
-                            <span className={`direction ${d.direction}`}>
-                              {d.direction.toUpperCase()}
-                            </span>
-                          </td>
-                          <td>
-                            {d.system ?? "本机"} / {d.component ?? ""}
-                          </td>
-                          <td>
-                            {d.message_id ?? ""}{" "}
-                            {d.mav_sequence != null && (
-                              <small>seq {d.mav_sequence}</small>
-                            )}
-                          </td>
-                          <td className="numeric">
-                            {String(id.command ?? "")}
-                            <small>
-                              {id.session != null
-                                ? `${id.session}/${id.request}`
-                                : ""}
-                            </small>
-                          </td>
-                          <td>
-                            <details>
-                              <summary>{d.kind}</summary>
-                              <pre>{JSON.stringify(d.detail, null, 2)}</pre>
-                            </details>
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {rows.map((d) => (
+                      <PacketRow key={d.index} d={d} />
+                    ))}
                   </tbody>
                 </table>
                 {!rows.length && (
@@ -507,7 +596,9 @@ export default function Diagnostics({
             {s.payload_online ? "载荷链路在线" : "载荷链路无新鲜证据"}
           </p>
           <div className="freshness-grid">
-            {Object.entries(s.telemetry.fields).map(([name, f]) => (
+            {Object.entries(s.telemetry.fields)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([name, f]) => (
               <div key={name}>
                 <span>{name}</span>
                 <strong

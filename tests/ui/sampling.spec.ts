@@ -148,12 +148,29 @@ for (const width of [1920, 1556, 1280, 1024, 960, 600]) {
       expect(chart!.height).toBeGreaterThan(350);
     }
     if (width === 1280) expect(chart!.y + chart!.height).toBeLessThan(692);
-    const widths = await page
-      .locator(".sampling-actions .control-group button")
-      .evaluateAll((buttons) =>
-        buttons.map((b) => b.getBoundingClientRect().width),
+    const gridWidths = await page
+      .locator(".sampling-actions .payload-action-grid")
+      .evaluateAll((grids) =>
+        grids.map((g) =>
+          Array.from(g.querySelectorAll("button")).map(
+            (b) => b.getBoundingClientRect().width,
+          ),
+        ),
       );
-    expect(Math.max(...widths) - Math.min(...widths)).toBeLessThan(1);
+    for (const pair of gridWidths) {
+      expect(Math.max(...pair) - Math.min(...pair)).toBeLessThan(1);
+    }
+    await expect(page.getByRole("tab", { name: "定点单采" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.getByRole("button", { name: "点采样" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "启动走航" })).toHaveCount(0);
+    await page.getByRole("tab", { name: "连续走航" }).click();
+    await expect(page.getByRole("button", { name: "启动走航" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "停止采样及输出" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "点采样" })).toHaveCount(0);
+    await page.getByRole("tab", { name: "定点单采" }).click();
     const plotWidth = await page
       .locator(".signal-chart")
       .evaluate((svg) => Number(svg.getAttribute("viewBox")!.split(" ")[2]));

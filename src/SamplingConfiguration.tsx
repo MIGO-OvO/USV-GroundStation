@@ -24,14 +24,22 @@ type Preflight = {
   separation_turns: number;
   separation_rpm: number;
 };
+type SurveyFinish = {
+  survey_reaction_lag_s: number;
+  survey_tail_flush_margin_s: number;
+  survey_tail_flush_rpm: number;
+};
 type SamplingPayload = {
   sampling_sequence: Sequence;
   preflight: Preflight;
   hasPreflight: boolean;
+  surveyFinish: SurveyFinish;
+  hasSurveyFinish: boolean;
 };
 type SavePayload = {
   sampling_sequence: Sequence;
   pump_settings?: { preflight: Preflight };
+  mapping_profile?: SurveyFinish;
 };
 type Draft = {
   steps: Step[];
@@ -40,12 +48,20 @@ type Draft = {
   oilAxis: Axis | "";
   separationTurns: string;
   separationRpm: string;
+  reactionLagS: string;
+  tailFlushMarginS: string;
+  tailFlushRpm: string;
 };
 
 const defaultPreflight: Preflight = {
   oil_axis: null,
   separation_turns: 0,
   separation_rpm: 5,
+};
+const defaultSurveyFinish: SurveyFinish = {
+  survey_reaction_lag_s: 0,
+  survey_tail_flush_margin_s: 5,
+  survey_tail_flush_rpm: 0,
 };
 
 function readConfig(result: unknown): SamplingPayload {
@@ -65,11 +81,54 @@ function readConfig(result: unknown): SamplingPayload {
     pumpSettings && isConfig(pumpSettings.preflight)
       ? pumpSettings.preflight
       : null;
+  const rawMappingProfile = isConfig(root.mapping_profile)
+    ? root.mapping_profile
+    : null;
+  const hasSurveyFinish = Boolean(
+    rawMappingProfile &&
+      ("survey_reaction_lag_s" in rawMappingProfile ||
+        "survey_tail_flush_margin_s" in rawMappingProfile ||
+        "survey_tail_flush_rpm" in rawMappingProfile),
+  );
+  const survey_reaction_lag_s =
+    rawMappingProfile?.survey_reaction_lag_s ??
+    defaultSurveyFinish.survey_reaction_lag_s;
+  const survey_tail_flush_margin_s =
+    rawMappingProfile?.survey_tail_flush_margin_s ??
+    defaultSurveyFinish.survey_tail_flush_margin_s;
+  const survey_tail_flush_rpm =
+    rawMappingProfile?.survey_tail_flush_rpm ??
+    defaultSurveyFinish.survey_tail_flush_rpm;
+  if (
+    typeof survey_reaction_lag_s !== "number" ||
+    !Number.isFinite(survey_reaction_lag_s) ||
+    survey_reaction_lag_s < 0 ||
+    survey_reaction_lag_s > 600 ||
+    typeof survey_tail_flush_margin_s !== "number" ||
+    !Number.isFinite(survey_tail_flush_margin_s) ||
+    survey_tail_flush_margin_s < 0 ||
+    survey_tail_flush_margin_s > 120 ||
+    typeof survey_tail_flush_rpm !== "number" ||
+    !Number.isFinite(survey_tail_flush_rpm) ||
+    survey_tail_flush_rpm < 0 ||
+    (survey_tail_flush_rpm > 0 && survey_tail_flush_rpm < 0.1) ||
+    survey_tail_flush_rpm > 20
+  ) {
+    throw new Error("船端返回的走航收尾推送参数无效");
+  }
+  const surveyFinish: SurveyFinish = {
+    survey_reaction_lag_s,
+    survey_tail_flush_margin_s,
+    survey_tail_flush_rpm,
+  };
+
   if (!rawPreflight) {
     return {
       sampling_sequence: { steps, loop_count },
       preflight: { ...defaultPreflight },
       hasPreflight: false,
+      surveyFinish,
+      hasSurveyFinish,
     };
   }
   const oil_axis =
@@ -99,6 +158,8 @@ function readConfig(result: unknown): SamplingPayload {
     sampling_sequence: { steps, loop_count },
     preflight: { oil_axis, separation_turns, separation_rpm },
     hasPreflight: true,
+    surveyFinish,
+    hasSurveyFinish,
   };
 }
 
@@ -110,6 +171,9 @@ function toDraft(payload: SamplingPayload): Draft {
     oilAxis: payload.preflight.oil_axis ?? "",
     separationTurns: String(payload.preflight.separation_turns),
     separationRpm: String(payload.preflight.separation_rpm),
+    reactionLagS: String(payload.surveyFinish.survey_reaction_lag_s),
+    tailFlushMarginS: String(payload.surveyFinish.survey_tail_flush_margin_s),
+    tailFlushRpm: String(payload.surveyFinish.survey_tail_flush_rpm),
   };
 }
 
@@ -188,17 +252,61 @@ function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
   ) {
     throw new Error("油相间隔转速须在 0.1 至 20 RPM 之间");
   }
+  const lagText = draft.reactionLagS.trim();
+  const survey_reaction_lag_s = Number(lagText);
+  if (
+    lagText === "" ||
+    !Number.isFinite(survey_reaction_lag_s) ||
+    survey_reaction_lag_s < 0 ||
+    survey_reaction_lag_s > 600
+  ) {
+    throw new Error("走航反应滞后时长须在 0 至 600 秒之间");
+  }
+  if (survey_reaction_lag_s > 0 && oil_axis === null) {
+    throw new Error("启用走航反应滞后推送前请先选择油相泵轴");
+  }
+  const marginText = draft.tailFlushMarginS.trim();
+  const survey_tail_flush_margin_s = Number(marginText);
+  if (
+    marginText === "" ||
+    !Number.isFinite(survey_tail_flush_margin_s) ||
+    survey_tail_flush_margin_s < 0 ||
+    survey_tail_flush_margin_s > 120
+  ) {
+    throw new Error("走航收尾额外裕量须在 0 至 120 秒之间");
+  }
+  const flushRpmText = draft.tailFlushRpm.trim();
+  const survey_tail_flush_rpm = Number(flushRpmText);
+  if (
+    flushRpmText === "" ||
+    !Number.isFinite(survey_tail_flush_rpm) ||
+    survey_tail_flush_rpm < 0 ||
+    (survey_tail_flush_rpm > 0 && survey_tail_flush_rpm < 0.1) ||
+    survey_tail_flush_rpm > 20
+  ) {
+    throw new Error("走航收尾油相转速须为 0（沿用间隔转速）或 0.1 至 20 RPM");
+  }
   const preflight: Preflight = {
     oil_axis,
     separation_turns,
     separation_rpm,
   };
+  const surveyFinish: SurveyFinish = {
+    survey_reaction_lag_s,
+    survey_tail_flush_margin_s,
+    survey_tail_flush_rpm,
+  };
   const includePreflight =
     loaded.hasPreflight ||
     configJSON(preflight) !== configJSON(loaded.preflight);
-  return includePreflight
-    ? { sampling_sequence: { steps, loop_count }, pump_settings: { preflight } }
-    : { sampling_sequence: { steps, loop_count } };
+  const includeSurveyFinish =
+    loaded.hasSurveyFinish ||
+    configJSON(surveyFinish) !== configJSON(loaded.surveyFinish);
+  return {
+    sampling_sequence: { steps, loop_count },
+    ...(includePreflight ? { pump_settings: { preflight } } : {}),
+    ...(includeSurveyFinish ? { mapping_profile: surveyFinish } : {}),
+  };
 }
 
 export function useSamplingConfig(s: Snapshot) {
@@ -243,18 +351,16 @@ export function useSamplingConfig(s: Snapshot) {
     setPending(null);
     const verified =
       sent !== null &&
-      (sent.pump_settings
-        ? payload.hasPreflight &&
-          configJSON({
-            sampling_sequence: payload.sampling_sequence,
-            preflight: payload.preflight,
-          }) ===
-            configJSON({
-              sampling_sequence: sent.sampling_sequence,
-              preflight: sent.pump_settings.preflight,
-            })
-        : configJSON(payload.sampling_sequence) ===
-          configJSON(sent.sampling_sequence));
+      (!sent.pump_settings ||
+        (payload.hasPreflight &&
+          configJSON(payload.preflight) ===
+            configJSON(sent.pump_settings.preflight))) &&
+      (!sent.mapping_profile ||
+        (payload.hasSurveyFinish &&
+          configJSON(payload.surveyFinish) ===
+            configJSON(sent.mapping_profile))) &&
+      configJSON(payload.sampling_sequence) ===
+        configJSON(sent.sampling_sequence);
     if (!retain || verified) setDraft(toDraft(payload));
     if (!sent) report("已读取船端配置");
     else if (verified) report("采样配置已保存并核对");
@@ -564,6 +670,56 @@ export default function SamplingConfiguration({
             </label>
             <span className="caption">
               0 圈跳过；启动前由油相泵按设定圈数和转速运行
+            </span>
+          </div>
+          <div className="sampling-preflight">
+            <label className="ros-config-field">
+              走航反应滞后时长（秒）
+              <input
+                type="number"
+                min="0"
+                max="600"
+                step="0.1"
+                value={draft.reactionLagS}
+                onChange={(e) =>
+                  edit({ ...draft, reactionLagS: e.target.value })
+                }
+              />
+            </label>
+            <label className="ros-config-field">
+              走航收尾额外裕量（秒）
+              <input
+                type="number"
+                min="0"
+                max="120"
+                step="0.1"
+                value={draft.tailFlushMarginS}
+                onChange={(e) =>
+                  edit({ ...draft, tailFlushMarginS: e.target.value })
+                }
+              />
+            </label>
+            <label className="ros-config-field">
+              走航收尾油相转速（RPM）
+              <input
+                type="number"
+                min="0"
+                max="20"
+                step="0.1"
+                title="0 表示沿用油相间隔转速"
+                value={draft.tailFlushRpm}
+                onChange={(e) =>
+                  edit({ ...draft, tailFlushRpm: e.target.value })
+                }
+              />
+            </label>
+            <span className="caption">
+              {Number(draft.reactionLagS) > 0
+                ? `走航结束原地停船并完成当前循环后，仅运行油相泵推送 ${(
+                    Number(draft.reactionLagS) +
+                    Math.max(0, Number(draft.tailFlushMarginS) || 0)
+                  ).toFixed(1)} 秒；转速 0 沿用间隔转速`
+                : "0 秒跳过；大于 0 时走航结束原地停船并完成当前循环后仅运行油相泵将尾部液滴推至检测窗"}
             </span>
           </div>
           <div className="sampling-steps">

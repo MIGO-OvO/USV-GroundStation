@@ -63,6 +63,18 @@ export const commands: Record<number, string> = {
   31018: "启动分光采集",
   31019: "停止分光采集",
 };
+export function isTaskCommand(command: number): boolean {
+  return command === 31010 || command === 31014 || command === 31015;
+}
+export const mavResultText: Record<number, string> = {
+  0: "ACCEPTED",
+  1: "TEMPORARILY_REJECTED",
+  2: "DENIED",
+  3: "UNSUPPORTED",
+  4: "FAILED",
+  5: "IN_PROGRESS",
+  6: "CANCELLED",
+};
 export const stateText: Record<string, string> = {
   created: "已创建",
   sent: "已发送",

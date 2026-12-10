@@ -241,7 +241,12 @@ fn values_match(actual: f64, target: f64, param_type: MavParamType) -> bool {
 }
 
 fn decode_param_name(raw: &str) -> Option<String> {
-    let text = raw.split('\0').next().unwrap_or(raw).trim().to_ascii_uppercase();
+    let text = raw
+        .split('\0')
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_uppercase();
     if text.is_empty() {
         return None;
     }
@@ -550,7 +555,8 @@ impl ParamManager {
             .then_some(pv.param_index)
             .filter(|idx| pv.param_count == 0 || *idx < pv.param_count);
 
-        let preserved_index = valid_index.or_else(|| self.items.get(&name).and_then(|s| s.entry.index));
+        let preserved_index =
+            valid_index.or_else(|| self.items.get(&name).and_then(|s| s.entry.index));
         self.items.insert(
             name.clone(),
             StoredParam {
@@ -660,9 +666,8 @@ impl ParamManager {
         let timed_out: Vec<String> = self
             .named_inflight
             .iter()
-            .filter_map(|(name, st)| {
-                (now.saturating_sub(st.last_send_ms) >= NAMED_READ_RETRY_MS).then(|| name.clone())
-            })
+            .filter(|(_, st)| now.saturating_sub(st.last_send_ms) >= NAMED_READ_RETRY_MS)
+            .map(|(name, _)| name.clone())
             .collect();
         for name in timed_out {
             let mut retry_send = false;

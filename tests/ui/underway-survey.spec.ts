@@ -95,6 +95,20 @@ test("underway survey polygon planning and cockpit execution loop", async ({
   await expect(page.getByText("连续走航采样")).toBeVisible();
   await expect(page.getByText("0.60 m/s (50%)")).toBeVisible();
 
+  const checklistLayout = await page
+    .locator(".preflight-checklist li")
+    .evaluateAll((items) => {
+      const rects = items.map((el) => el.getBoundingClientRect());
+      const rows = new Set(rects.map((r) => Math.round(r.y / 4) * 4));
+      const cols = new Set(rects.map((r) => Math.round(r.x / 4) * 4));
+      return { count: rects.length, rows: rows.size, cols: cols.size };
+    });
+  expect(checklistLayout).toEqual({ count: 4, rows: 2, cols: 2 });
+  await page.screenshot({
+    path: ".impeccable/review/cockpit-underway-1280.png",
+    fullPage: true,
+  });
+
   await page.getByRole("button", { name: "启动走航", exact: true }).click();
   await expect(dialog.getByRole("textbox", { name: "走航任务名称" })).toHaveValue(
     "东湖走航",

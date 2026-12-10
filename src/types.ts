@@ -55,6 +55,11 @@ export interface Stage {
   name: string;
   detail: string;
 }
+export interface ObservedAck {
+  at_ms: number;
+  clock_id: string;
+  result: number;
+}
 export interface RequestRecord {
   id: string;
   target_system: number;
@@ -79,6 +84,7 @@ export interface RequestRecord {
   end_status_seq: number | null;
   stop_targets: string[];
   cleanup_failed: boolean;
+  observed_ack?: ObservedAck | null;
   event: PayloadEvent | null;
   timeline: Stage[];
 }

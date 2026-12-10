@@ -66,6 +66,13 @@ pub struct Stage {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObservedAck {
+    pub at_ms: u64,
+    pub clock_id: String,
+    pub result: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestRecord {
     pub id: String,
@@ -91,6 +98,8 @@ pub struct RequestRecord {
     pub end_status_seq: Option<u64>,
     pub stop_targets: Vec<String>,
     pub cleanup_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_ack: Option<ObservedAck>,
     pub event: Option<PayloadEvent>,
     pub timeline: Vec<Stage>,
 }
@@ -131,6 +140,7 @@ impl RequestRecord {
             end_status_seq: None,
             stop_targets: vec![],
             cleanup_failed: false,
+            observed_ack: None,
             event: None,
             timeline: vec![],
         };
@@ -383,15 +393,16 @@ pub fn apply_event(
     }
     r.seq = event.seq;
     r.cleanup_failed = event.cleanup_failed;
-    r.stage(
-        now,
-        clock,
-        &event.phase,
-        &format!(
-            "{} {} {}",
-            event.outcome, event.reason, event.preflight_phase
-        ),
-    );
+    let detail = [
+        event.outcome.as_str(),
+        event.reason.as_str(),
+        event.preflight_phase.as_str(),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect::<Vec<_>>()
+    .join(" ");
+    r.stage(now, clock, &event.phase, &detail);
     if event.phase == "request" && event.outcome == "accepted" {
         r.receipt = true;
         r.state = if task_command(r.command) {

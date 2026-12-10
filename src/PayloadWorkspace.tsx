@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Play, Pause, Square, RefreshCw, Activity } from "lucide-react";
+import { Play, Pause, Square, RefreshCw, Activity, RotateCcw } from "lucide-react";
 import type { MissionKind, Snapshot, Preferences, SendIntent } from "./types";
 import { field, number, commands, time } from "./format";
 import { useRos } from "./backend";
@@ -199,9 +199,80 @@ export function PayloadControls({
   missionKind?: MissionKind;
 }) {
   const stat = s.payload_online ? field(s, "USV_STAT") : null;
-  const surveyFocused = missionKind === "underway_survey" || stat === 14;
-  const groups = compact
-    ? surveyFocused
+  const spectroActive = s.payload_online && field(s, "USV_VLD") === 1;
+  const pointRunning = stat !== null && [1, 2, 8, 11].includes(stat);
+  const surveyRunning = stat === 14;
+  const surveyFocused =
+    surveyRunning || (!pointRunning && missionKind === "underway_survey");
+  const [modeTab, setModeTab] = useState<"survey" | "point">(() =>
+    surveyFocused ? "survey" : "point",
+  );
+
+  useEffect(() => {
+    if (surveyRunning) {
+      setModeTab("survey");
+    } else if (pointRunning) {
+      setModeTab("point");
+    } else if (missionKind === "underway_survey") {
+      setModeTab("survey");
+    } else if (missionKind === "waypoint_sampling") {
+      setModeTab("point");
+    }
+  }, [surveyRunning, pointRunning, missionKind]);
+
+  function renderActionButton(
+    c: number,
+    options?: {
+      className?: string;
+      icon?: "play" | "pause" | "square" | "calibrate";
+    },
+  ) {
+    const action = s.actions.find((a) => a.command === c);
+    const stop = [31011, 31016, 31019].includes(c);
+    const iconType =
+      options?.icon ?? (stop ? "square" : c === 31012 ? "pause" : "play");
+    const confirmationText =
+      c === 31015
+        ? `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。推荐先在原地启动走航并等待准备完成，再切 AUTO 起航；结束时将原地停船并完成当前循环与油相推送。`
+        : [31010, 31014].includes(c)
+          ? `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`
+          : undefined;
+    return (
+      <button
+        key={c}
+        type="button"
+        disabled={!action?.allowed}
+        title={action?.reason || commands[c]}
+        className={options?.className ?? (stop ? "danger-outline" : "")}
+        onClick={() =>
+          void send(
+            {
+              type: "payload",
+              command: c,
+              param1: 0,
+              param2: 0,
+              confirmed: true,
+            },
+            confirmationText,
+          )
+        }
+      >
+        {iconType === "square" ? (
+          <Square size={14} aria-hidden="true" />
+        ) : iconType === "pause" ? (
+          <Pause size={14} aria-hidden="true" />
+        ) : iconType === "calibrate" ? (
+          <RotateCcw size={14} aria-hidden="true" />
+        ) : (
+          <Play size={14} aria-hidden="true" />
+        )}
+        <span>{commands[c]}</span>
+      </button>
+    );
+  }
+
+  if (compact) {
+    const compactGroups = surveyFocused
       ? [
           [31018, 31017, 31015],
           [31016, 31011, 31019],
@@ -210,81 +281,141 @@ export function PayloadControls({
           [31018, 31017, 31010],
           [31015, 31016],
           [31011, 31019],
-        ]
-    : [
-        [31018, 31017, 31019],
-        [31010, 31012, 31013, 31011],
-        [31015, 31016, 31014],
-      ];
-  const spectroActive = s.payload_online && field(s, "USV_VLD") === 1;
-  const groupTitles = [
-    { name: "1. 分光采集", active: spectroActive, badge: "采集中" },
-    {
-      name: "2. 点采样",
-      active: stat !== null && [1, 2, 8].includes(stat),
-      badge: stat === 11 ? "已暂停" : "运行中",
-    },
-    { name: "3. 走航与校准", active: stat === 14 || stat === 4, badge: "运行中" },
-  ];
-  return (
-    <div className="payload-controls">
-      {groups.map((group, i) => (
-        <div className="control-group" key={i}>
-          {!compact && (
-            <div className="control-group-head">
-              <h3>{groupTitles[i].name}</h3>
-              {groupTitles[i].active && (
-                <span className="control-live-badge">{groupTitles[i].badge}</span>
-              )}
+        ];
+    return (
+      <div className="payload-controls">
+        {compactGroups.map((group, i) => (
+          <div className="control-group" key={i}>
+            <div className="button-row wrap">
+              {group.map((c) => {
+                const stop = [31011, 31016, 31019].includes(c);
+                const primaryStart =
+                  c === 31010 || (c === 31015 && surveyFocused);
+                return renderActionButton(c, {
+                  className: stop
+                    ? "danger-outline"
+                    : primaryStart
+                      ? "primary"
+                      : "",
+                });
+              })}
             </div>
-          )}
-          <div className="button-row wrap">
-            {group.map((c) => {
-              const action = s.actions.find((a) => a.command === c);
-              const stop = [31011, 31016, 31019].includes(c);
-              const primaryStart =
-                c === 31010 || (c === 31015 && surveyFocused);
-              const confirmationText =
-                c === 31015
-                  ? `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。若当前处于 AUTO 模式，将沿用任务级连续进样泵持续循环采集，直至手动停止或航线完成。`
-                  : [31010, 31014].includes(c)
-                    ? `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`
-                    : undefined;
-              return (
-                <button
-                  key={c}
-                  disabled={!action?.allowed}
-                  title={action?.reason || commands[c]}
-                  className={
-                    stop ? "danger-outline" : primaryStart ? "primary" : ""
-                  }
-                  onClick={() =>
-                    void send(
-                      {
-                        type: "payload",
-                        command: c,
-                        param1: 0,
-                        param2: 0,
-                        confirmed: true,
-                      },
-                      confirmationText,
-                    )
-                  }
-                >
-                  {stop ? (
-                    <Square size={14} />
-                  ) : c === 31012 ? (
-                    <Pause size={14} />
-                  ) : (
-                    <Play size={14} />
-                  )}
-                  <span>{commands[c]}</span>
-                </button>
-              );
-            })}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <div className="payload-controls payload-controls-structured">
+      <section className="payload-section" aria-label="分光准备">
+        <div className="control-group-head">
+          <h3>分光准备</h3>
+          {spectroActive && <span className="control-live-badge">采集中</span>}
+        </div>
+        <div className="payload-action-grid">
+          {renderActionButton(31018, { className: "" })}
+          {renderActionButton(31017, { className: "" })}
+        </div>
+        {renderActionButton(31019, {
+          className: "danger-outline payload-full-btn",
+        })}
+      </section>
+
+      <section className="payload-section" aria-label="采样作业">
+        <div className="control-group-head payload-mode-head">
+          <h3>采样作业</h3>
+          <div
+            className="segmented payload-mode-tabs"
+            role="tablist"
+            aria-label="采样作业模式"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={modeTab === "survey"}
+              className={modeTab === "survey" ? "active" : ""}
+              onClick={() => setModeTab("survey")}
+            >
+              连续走航
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={modeTab === "point"}
+              className={modeTab === "point" ? "active" : ""}
+              onClick={() => setModeTab("point")}
+            >
+              定点单采
+            </button>
           </div>
         </div>
-      ))}
+
+        {modeTab === "survey" ? (
+          <div
+            className="payload-mode-body"
+            role="tabpanel"
+            aria-label="连续走航作业"
+          >
+            <p className="payload-mode-desc">
+              推荐先原地启动走航完成预准备再切 AUTO；停止走航将原地切 LOITER、完成当前循环并仅运行油相泵推送尾部液滴，急停请按停止采样及输出。
+            </p>
+            {pointRunning && (
+              <p className="payload-mode-notice" role="status">
+                当前正在执行点采样，请先停止后再启动走航。
+              </p>
+            )}
+            {renderActionButton(31015, {
+              className: surveyRunning
+                ? "payload-cta"
+                : "primary payload-cta",
+            })}
+            {renderActionButton(31016, {
+              className: "danger-outline payload-full-btn",
+            })}
+          </div>
+        ) : (
+          <div
+            className="payload-mode-body"
+            role="tabpanel"
+            aria-label="定点单采作业"
+          >
+            <p className="payload-mode-desc">
+              单点完整进样与检测流程，支持运行中暂停与恢复。
+            </p>
+            {surveyRunning && (
+              <p className="payload-mode-notice" role="status">
+                当前正在执行连续走航，请先停止走航后再发起点采样。
+              </p>
+            )}
+            {renderActionButton(31010, { className: "primary payload-cta" })}
+            <div className="payload-action-grid">
+              {renderActionButton(31012, { className: "" })}
+              {renderActionButton(31013, { className: "" })}
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section
+        className="payload-section payload-safety-section"
+        aria-label="安全与维护"
+      >
+        <div className="control-group-head">
+          <h3>安全与维护</h3>
+          {stat === 4 && <span className="control-live-badge">校准中</span>}
+        </div>
+        {renderActionButton(31011, {
+          className: "danger-outline payload-full-btn",
+        })}
+        <div className="payload-maintenance-row">
+          <span className="muted">设备维护</span>
+          {renderActionButton(31014, {
+            className: "payload-maintenance-btn",
+            icon: "calibrate",
+          })}
+        </div>
+      </section>
     </div>
   );
 }
@@ -296,6 +427,7 @@ export default function PayloadWorkspace({
   samplingConfig,
   series,
   onRequest,
+  missionKind,
 }: {
   s: Snapshot;
   preferences: Preferences;
@@ -303,6 +435,7 @@ export default function PayloadWorkspace({
   samplingConfig: ReturnType<typeof useSamplingConfig>;
   series: { voltage: SignalPoint[]; absorbance: SignalPoint[] };
   onRequest: (id: string) => void;
+  missionKind?: MissionKind;
 }) {
   const [signal, setSignal] = useState<"voltage" | "absorbance">("voltage");
   const health = useRos(
@@ -406,7 +539,7 @@ export default function PayloadWorkspace({
           </section>
           <aside className="sampling-actions">
             <h2>载荷操作</h2>
-            <PayloadControls s={s} send={send} />
+            <PayloadControls s={s} send={send} missionKind={missionKind} />
             <div className="latest-command">
               <h3>最近请求</h3>
               <RequestSummary record={s.requests.at(-1)} onOpen={onRequest} />

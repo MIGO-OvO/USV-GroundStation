@@ -102,7 +102,11 @@ impl MissionDraft {
             {
                 return Err("航点坐标、高度或旧固件采样时限无效".into());
             }
-            let leg_speed = w.speed_mps.map(validate_speed).transpose()?.or(mission_speed);
+            let leg_speed = w
+                .speed_mps
+                .map(validate_speed)
+                .transpose()?
+                .or(mission_speed);
             let item = MissionItem {
                 seq: items.len() as u16,
                 command: 16,

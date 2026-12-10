@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { emptySnapshot } from "./backend";
 import Planner, { formatCoordinate } from "./Planner";
-import type { MissionDraft, Preferences } from "./types";
+import type { MissionDraft, Preferences, Snapshot } from "./types";
 
 vi.mock("./MapView", () => ({
   default: () => <div aria-label="test map" />,
@@ -249,5 +249,69 @@ describe("Planner waypoint editor", () => {
     fireEvent.click(screen.getByRole("button", { name: "恢复默认" }));
     const lastCall = onDraftChange.mock.calls.at(-1)?.[0] as MissionDraft;
     expect(lastCall.speed_mps).toBeUndefined();
+  });
+
+  it("hides progress bar after mission upload verification, notifies completion, and marks local edits", () => {
+    const baseDraft: MissionDraft = {
+      version: 1,
+      kind: "underway_survey",
+      speed_mps: 0.6,
+      waypoints: [
+        {
+          lat: 25.314,
+          lon: 110.42,
+          altitude: 0,
+          sample: false,
+          timeout_s: 1800,
+        },
+      ],
+    };
+    const notify = vi.fn();
+    function SyncHarness({ snapshot }: { snapshot: Snapshot }) {
+      const [draft, setDraft] = useState(baseDraft);
+      return (
+        <Planner
+          s={snapshot}
+          preferences={preferences}
+          draft={draft}
+          setDraft={setDraft}
+          send={vi.fn().mockResolvedValue(undefined)}
+          notify={notify}
+          onLocationError={vi.fn()}
+        />
+      );
+    }
+
+    const readingSnap = structuredClone(emptySnapshot);
+    readingSnap.mission = {
+      state: "reading",
+      detail: "回读校验中",
+      completed: 1,
+      total: 2,
+      verified: false,
+      items: [],
+      draft: null,
+    };
+    const view = render(<SyncHarness snapshot={readingSnap} />);
+    expect(screen.getByRole("progressbar")).toBeInTheDocument();
+    expect(screen.getByText("1/2")).toBeInTheDocument();
+
+    const verifiedSnap = structuredClone(emptySnapshot);
+    verifiedSnap.mission = {
+      state: "verified",
+      detail: "任务已完整回读；采样执行结果另由 ROS 确认",
+      completed: 2,
+      total: 2,
+      verified: true,
+      items: [],
+      draft: structuredClone(baseDraft),
+    };
+    view.rerender(<SyncHarness snapshot={verifiedSnap} />);
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(screen.getByText("任务上传成功")).toBeInTheDocument();
+    expect(notify).toHaveBeenCalledWith("任务上传成功，已逐项回读一致（1 个航点）");
+
+    fireEvent.click(screen.getByRole("button", { name: "70%" }));
+    expect(screen.getByText("草稿已修改 · 待重传")).toBeInTheDocument();
   });
 });

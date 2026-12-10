@@ -24,6 +24,8 @@ const automationNames: Record<string, string> = {
   failed: "失败",
   error: "异常",
   preparing: "准备中",
+  draining_loop: "收尾中 · 完成当前循环",
+  flushing_oil: "收尾中 · 原地油相推送",
 };
 export function pidMode(s: Snapshot) {
   const mode = field(s, "USV_PMOD");
@@ -101,6 +103,8 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
         [31010, 31014, 31015].includes(r.command),
     );
   const phase = status === 8 ? request?.event?.preflight_phase : undefined;
+  const drainState =
+    request?.command === 31015 ? request?.event?.state : undefined;
   const loopTotal = s.payload_online ? field(s, "USV_LTOT") : null;
   const isContinuousSurvey =
     status === 14 && (loopTotal === 0 || loopTotal === null);
@@ -119,9 +123,13 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
             ? "载荷离线"
             : status === null
               ? "等待载荷状态"
-              : isContinuousSurvey
-                ? "连续走航 · 持续循环"
-                : (statuses[status] ?? `状态 ${status}`)}
+              : drainState === "flushing_oil"
+                ? "连续走航 · 原地油相推送"
+                : drainState === "draining_loop"
+                  ? "连续走航 · 收尾完成当前循环"
+                  : isContinuousSurvey
+                    ? "连续走航 · 持续循环"
+                    : (statuses[status] ?? `状态 ${status}`)}
           {phase && ` · ${phaseNames[phase] ?? phase}`}
         </span>
       </div>

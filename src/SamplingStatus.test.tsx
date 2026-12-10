@@ -111,3 +111,58 @@ it("retains signal gaps and the 120 second window", () => {
   expect(path.match(/L/g)).toHaveLength(1);
   expect(screen.getByRole("img")).toHaveAccessibleName(/共 3 个观测点/);
 });
+it("displays draining_loop and flushing_oil states for active 31015 survey requests", () => {
+  const s = snapshot();
+  s.telemetry.fields.USV_STAT.value = 14;
+  s.requests.push({
+    id: "req-survey-1",
+    target_system: 1,
+    sender_system: 255,
+    sender_component: 190,
+    session: 1,
+    request: 1,
+    command: 31015,
+    params: [0, 0],
+    created_unix_ms: 0,
+    clock_id: s.clock_id,
+    created_ms: 0,
+    last_send_ms: 0,
+    attempts: 1,
+    retry_allowed: false,
+    generation: s.telemetry.generation,
+    state: "executing",
+    receipt: true,
+    seq: 2,
+    retired: false,
+    observed_running: true,
+    end_status_seq: null,
+    stop_targets: [],
+    cleanup_failed: false,
+    event: {
+      v: 1,
+      session: 1,
+      tcp_session: 1,
+      request: 1,
+      command: 31015,
+      sender_system: 255,
+      sender_component: 190,
+      phase: "progress",
+      outcome: "",
+      reason: "",
+      seq: 2,
+      attempt_id: "att-1",
+      state: "draining_loop",
+      preflight_phase: "complete",
+      cleanup_failed: false,
+    },
+    timeline: [
+      { at_ms: 0, clock_id: s.clock_id, name: "progress", detail: "" },
+    ],
+  });
+  const view = render(<SamplingProgress s={s} />);
+  expect(screen.getByText("连续走航 · 收尾完成当前循环")).toBeInTheDocument();
+
+  s.requests[0].event!.state = "flushing_oil";
+  view.rerender(<SamplingProgress s={s} />);
+  expect(screen.getByText("连续走航 · 原地油相推送")).toBeInTheDocument();
+});

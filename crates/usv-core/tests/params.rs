@@ -56,11 +56,23 @@ fn full_sync_recovers_missing_index_gap_and_reaches_ready() {
     assert_eq!(mgr.summary().state, "syncing");
 
     mgr.on_message(
-        &param_value("LOIT_USV_MODE", 1.0, MavParamType::MAV_PARAM_TYPE_INT8, 0, 3),
+        &param_value(
+            "LOIT_USV_MODE",
+            1.0,
+            MavParamType::MAV_PARAM_TYPE_INT8,
+            0,
+            3,
+        ),
         120,
     );
     mgr.on_message(
-        &param_value("LOIT_RADIUS", 2.0, MavParamType::MAV_PARAM_TYPE_REAL32, 2, 3),
+        &param_value(
+            "LOIT_RADIUS",
+            2.0,
+            MavParamType::MAV_PARAM_TYPE_REAL32,
+            2,
+            3,
+        ),
         140,
     );
     assert_eq!(mgr.summary().received, 2);
@@ -81,7 +93,13 @@ fn full_sync_recovers_missing_index_gap_and_reaches_ready() {
     }
 
     mgr.on_message(
-        &param_value("CRUISE_SPEED", 1.5, MavParamType::MAV_PARAM_TYPE_REAL32, 1, 3),
+        &param_value(
+            "CRUISE_SPEED",
+            1.5,
+            MavParamType::MAV_PARAM_TYPE_REAL32,
+            1,
+            3,
+        ),
         1550,
     );
     let summary = mgr.summary();
@@ -96,7 +114,13 @@ fn full_sync_transitions_to_partial_after_missing_index_retries_exhausted() {
     let mut mgr = ParamManager::default();
     mgr.start_sync(1, 0).unwrap();
     mgr.on_message(
-        &param_value("LOIT_RADIUS", 2.0, MavParamType::MAV_PARAM_TYPE_REAL32, 0, 2),
+        &param_value(
+            "LOIT_RADIUS",
+            2.0,
+            MavParamType::MAV_PARAM_TYPE_REAL32,
+            0,
+            2,
+        ),
         100,
     );
 
@@ -119,7 +143,13 @@ fn full_sync_transitions_to_partial_after_missing_index_retries_exhausted() {
 fn named_reads_preserve_real_index_against_65535_and_mark_missing_quick() {
     let mut mgr = ParamManager::default();
     mgr.on_message(
-        &param_value("LOIT_RADIUS", 2.5, MavParamType::MAV_PARAM_TYPE_REAL32, 42, 800),
+        &param_value(
+            "LOIT_RADIUS",
+            2.5,
+            MavParamType::MAV_PARAM_TYPE_REAL32,
+            42,
+            800,
+        ),
         10,
     );
 
@@ -144,7 +174,10 @@ fn named_reads_preserve_real_index_against_65535_and_mark_missing_quick() {
     // Baseline firmware never replies for LOIT_USV_MODE -> retries then moves to missing_quick.
     let (retry_pkts, _) = mgr.tick(1_600);
     assert_eq!(retry_pkts.len(), 1);
-    assert_eq!(retry_pkts[0].tag_kind, ParamTagKind::Read("LOIT_USV_MODE".into()));
+    assert_eq!(
+        retry_pkts[0].tag_kind,
+        ParamTagKind::Read("LOIT_USV_MODE".into())
+    );
 
     let (done_pkts, _) = mgr.tick(3_200);
     assert!(done_pkts.is_empty());
@@ -155,11 +188,23 @@ fn named_reads_preserve_real_index_against_65535_and_mark_missing_quick() {
 fn param_set_c_cast_confirmation_rejection_validation_and_timeout() {
     let mut mgr = ParamManager::default();
     mgr.on_message(
-        &param_value("LOIT_USV_MODE", 1.0, MavParamType::MAV_PARAM_TYPE_INT8, 12, 900),
+        &param_value(
+            "LOIT_USV_MODE",
+            1.0,
+            MavParamType::MAV_PARAM_TYPE_INT8,
+            12,
+            900,
+        ),
         100,
     );
     mgr.on_message(
-        &param_value("STAT_RUNTIME", 100.0, MavParamType::MAV_PARAM_TYPE_INT32, 13, 900),
+        &param_value(
+            "STAT_RUNTIME",
+            100.0,
+            MavParamType::MAV_PARAM_TYPE_INT32,
+            13,
+            900,
+        ),
         110,
     );
 
@@ -226,7 +271,13 @@ fn engine_allows_waterborne_param_set_while_armed_and_handles_link_loss() {
     engine.ingest(header(1, 1), heartbeat(1, true), 100);
     engine.ingest(
         header(1, 1),
-        param_value("LOIT_USV_MODE", 1.0, MavParamType::MAV_PARAM_TYPE_INT8, 5, 50),
+        param_value(
+            "LOIT_USV_MODE",
+            1.0,
+            MavParamType::MAV_PARAM_TYPE_INT8,
+            5,
+            50,
+        ),
         120,
     );
 

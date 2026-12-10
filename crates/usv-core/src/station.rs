@@ -599,11 +599,16 @@ impl Engine {
             {
                 return Err("先启动分光并设置基线".into());
             }
-            if !self
-                .telemetry
-                .get("USV_STAT", now)
-                .is_some_and(|status| [0.0, 6.0, 9.0, 13.0].contains(&status))
-            {
+            let stat = self.telemetry.get("USV_STAT", now);
+            if is_underway && stat == Some(8.0) {
+                return Err("等待走航预准备完成后再启动 AUTO".into());
+            }
+            let allowed_stats: &[f64] = if is_underway {
+                &[0.0, 6.0, 9.0, 13.0, 14.0]
+            } else {
+                &[0.0, 6.0, 9.0, 13.0]
+            };
+            if !stat.is_some_and(|status| allowed_stats.contains(&status)) {
                 return Err("等待载荷空闲".into());
             }
         }
@@ -1348,15 +1353,53 @@ impl Engine {
             && (ack.target_component == SENDER.1 || ack.target_component == 0)
         {
             if header.component_id == 191 && (31010..=31019).contains(&ack.command) {
-                let candidates: Vec<_> = self
+                let active_indices: Vec<usize> = self
                     .records
                     .iter()
-                    .filter(|r| {
-                        r.target_system == header.system_id as u8 && r.command == ack.command
+                    .enumerate()
+                    .filter(|(_, r)| {
+                        r.target_system == header.system_id as u8
+                            && r.command == ack.command
+                            && r.clock_id == self.clock_id
+                            && !r.receipt
+                            && !r.retired
                     })
-                    .map(|r| r.id.clone())
+                    .map(|(i, _)| i)
+                    .collect();
+                let candidate_indices = if !active_indices.is_empty() {
+                    active_indices
+                } else if let Some((i, _)) = self.records.iter().enumerate().rev().find(|(_, r)| {
+                    r.target_system == header.system_id as u8
+                        && r.command == ack.command
+                        && r.clock_id == self.clock_id
+                        && r.observed_ack.is_none()
+                        && now.saturating_sub(r.last_send_ms.unwrap_or(r.created_ms))
+                            <= payload::timeout_ms(r.command)
+                }) {
+                    vec![i]
+                } else {
+                    vec![]
+                };
+                let candidates: Vec<_> = candidate_indices
+                    .iter()
+                    .map(|&i| self.records[i].id.clone())
                     .collect();
                 self.log(now,"ack_unattributed","rx",Some(header),Some(&message),None,json!({"command":ack.command,"result":ack.result,"candidate_requests":candidates,"association":"command_only"}));
+                let mut recorded_ack = false;
+                for i in candidate_indices {
+                    let r = &mut self.records[i];
+                    if r.observed_ack.is_none() {
+                        r.observed_ack = Some(payload::ObservedAck {
+                            at_ms: now,
+                            clock_id: self.clock_id.clone(),
+                            result: ack.result,
+                        });
+                        recorded_ack = true;
+                    }
+                }
+                if recorded_ack {
+                    self.persist();
+                }
                 // Only an identity-less compatibility STOP may use the
                 // unique in-flight ACK. Correlated requests never do.
                 let legacy: Vec<_> = self
