@@ -98,7 +98,7 @@ fn ingest_event(e: &mut Engine, id: &str, phase: &str, outcome: &str, seq: u32, 
     ev.seq = seq;
     ev.phase = phase.into();
     ev.outcome = outcome.into();
-    if phase == "terminal" {
+    if phase == "terminal" || phase == "progress" {
         ev.attempt_id = "12345678123456781234567812345678".into();
     }
     let text = format!("USVE1:{}", serde_json::to_string(&ev).unwrap());
@@ -863,7 +863,7 @@ fn ingest_event_with_reason(
     ev.phase = phase.into();
     ev.outcome = outcome.into();
     ev.reason = reason.into();
-    if phase == "terminal" {
+    if phase == "terminal" || phase == "progress" {
         ev.attempt_id = "12345678123456781234567812345678".into();
     }
     let text = format!("USVE1:{}", serde_json::to_string(&ev).unwrap());
@@ -949,6 +949,7 @@ fn underway_autostart_full_cycle_sets_home_auto_and_rtl_on_mission_complete() {
     );
 
     ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+    ingest_event_with_reason(&mut e, &id, "progress", "", "", 2, 115);
     e.telemetry.put("USV_STAT", 14.0, 120, 191);
     e.tick(120);
 
@@ -972,7 +973,7 @@ fn underway_autostart_full_cycle_sets_home_auto_and_rtl_on_mission_complete() {
         UnderwayStage::Sailing
     );
 
-    ingest_event_with_reason(&mut e, &id, "terminal", "succeeded", "mission_complete", 2, 150);
+    ingest_event_with_reason(&mut e, &id, "terminal", "succeeded", "mission_complete", 3, 150);
     e.tick(150);
     let u = e.snapshot(150).underway_autostart.unwrap();
     assert_eq!(u.stage, UnderwayStage::ReturningHome);
@@ -994,6 +995,7 @@ fn underway_autostart_waits_for_arm_then_sets_home() {
     let mut e = setup_underway_engine(d.path(), 0.0, 5.0);
     let id = send(&mut e, 31015, 100);
     ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+    ingest_event_with_reason(&mut e, &id, "progress", "", "", 2, 115);
     e.telemetry.put("USV_STAT", 14.0, 120, 191);
     e.tick(120);
 
@@ -1036,6 +1038,7 @@ fn underway_autostart_does_not_rtl_on_failed_or_non_mission_complete_terminal() 
         let mut e = setup_underway_engine(d.path(), 1.0, 5.0);
         let id = send(&mut e, 31015, 100);
         ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+        ingest_event_with_reason(&mut e, &id, "progress", "", "", 2, 115);
         e.telemetry.put("USV_STAT", 14.0, 120, 191);
         e.tick(120);
         inject_flight_ack(&mut e, 179, 0, 130);
@@ -1049,7 +1052,7 @@ fn underway_autostart_does_not_rtl_on_failed_or_non_mission_complete_terminal() 
         );
         let flight_count = e.flight.len();
 
-        ingest_event_with_reason(&mut e, &id, "terminal", outcome, reason, 2, 150);
+        ingest_event_with_reason(&mut e, &id, "terminal", outcome, reason, 3, 150);
         e.tick(150);
         assert_eq!(
             e.snapshot(150).underway_autostart.unwrap().stage,
@@ -1525,42 +1528,175 @@ fn calibrate_31014_axis_bitmask_allows_uncalibrated_skipped_axes() {
 }
 
 #[test]
-fn underway_lab_preflight_only_test_completes_without_arm_or_auto() {
+fn underway_preflight_runs_without_gps_then_pauses_in_waiting_gps_and_resumes_when_gps_recovers() {
     let d = tempfile::tempdir().unwrap();
-    let mut e = prepared(d.path());
-    e.telemetry.put("USV_STAT", 0.0, 100, 191);
-    e.telemetry.put("armed", 0.0, 100, 1);
-    e.telemetry.put("mode", 0.0, 100, 1);
-    // Note: no uploaded/verified survey mission is required for preflight-only test.
-    let res = e
-        .intent(
-            Intent::Payload {
-                command: 31015,
-                param1: 0.0,
-                param2: 1.0,
-                confirmed: true,
-            },
-            100,
-        )
-        .unwrap();
-    let id = res["request_id"].as_str().unwrap().to_string();
-    let u = e.snapshot(100).underway_autostart.unwrap();
-    assert_eq!(u.stage, UnderwayStage::Preparing);
-    assert!(u.preflight_only);
+    let mut e = Engine::new(d.path());
+    e.ingest(header(1), heartbeat(1), 100);
+    e.ingest(header(191), heartbeat(191), 100);
+    for (name, value) in [("USV_PROTO", 1.0), ("USV_STAT", 0.0)] {
+        e.telemetry.put(name, value, 100, 191);
+    }
+    for (name, value) in [("gps_fix", 0.0), ("armed", 1.0), ("mode", 5.0)] {
+        e.telemetry.put(name, value, 100, 1);
+    }
+    e.mission.snapshot.draft = Some(usv_core::mission::MissionDraft {
+        version: 1,
+        name: Some("走航区域".into()),
+        kind: Some(usv_core::mission::MissionKind::UnderwaySurvey),
+        speed_mps: None,
+        waypoints: vec![usv_core::mission::Waypoint {
+            lat: 25.31,
+            lon: 110.41,
+            altitude: 0.0,
+            sample: false,
+            timeout_s: 1800,
+            speed_mps: None,
+        }],
+    });
+    e.mission.snapshot.verified = true;
 
-    ingest_event(&mut e, &id, "request", "accepted", 1, 110);
-    e.telemetry.put("USV_STAT", 8.0, 115, 191);
-    e.tick(115);
+    // 1. Preflight starts cleanly without GPS.
+    let id = send(&mut e, 31015, 100);
     assert_eq!(
-        e.snapshot(115).underway_autostart.unwrap().stage,
+        e.snapshot(100).underway_autostart.unwrap().stage,
         UnderwayStage::Preparing
     );
 
+    // 2. Preflight completes with execution evidence -> pauses in WaitingGps without HOME/AUTO.
+    ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+    ingest_event_with_reason(&mut e, &id, "progress", "", "", 2, 115);
     e.telemetry.put("USV_STAT", 14.0, 120, 191);
     e.tick(120);
-    let snap = e.snapshot(120);
-    let done = snap.underway_autostart.unwrap();
-    assert_eq!(done.stage, UnderwayStage::Done);
-    assert!(done.preflight_only);
-    assert!(snap.flight_requests.is_empty());
+
+    let waiting = e.snapshot(120).underway_autostart.unwrap();
+    assert_eq!(waiting.stage, UnderwayStage::WaitingGps);
+    assert!(waiting.detail.contains("GPS 无效"));
+    assert!(waiting.detail.contains("暂停切 AUTO"));
+    assert!(e.flight.is_empty());
+
+    // 3. Advancing time for 30s with heartbeats keeps WaitingGps alive (never fails or sends 179/176).
+    for ts in [10_000u64, 20_000, 30_000] {
+        e.ingest(header(1), heartbeat(1), ts);
+        e.ingest(header(191), heartbeat(191), ts);
+        e.telemetry.put("USV_PROTO", 1.0, ts, 191);
+        e.telemetry.put("USV_STAT", 14.0, ts, 191);
+        e.telemetry.put("gps_fix", 0.0, ts, 1);
+        e.telemetry.put("armed", 1.0, ts, 1);
+        e.telemetry.put("mode", 5.0, ts, 1);
+        e.tick(ts);
+        let held = e.snapshot(ts).underway_autostart.unwrap();
+        assert_eq!(held.stage, UnderwayStage::WaitingGps);
+        assert!(e.flight.is_empty());
+    }
+
+    // 4. Once GPS becomes valid, engine automatically proceeds to SettingHome -> SwitchingAuto -> Sailing.
+    e.telemetry.put("gps_fix", 3.0, 30_100, 1);
+    e.telemetry.put("latitude", 25.3, 30_100, 1);
+    e.telemetry.put("longitude", 110.4, 30_100, 1);
+    e.tick(30_100);
+    let setting = e.snapshot(30_100).underway_autostart.unwrap();
+    assert_eq!(setting.stage, UnderwayStage::SettingHome);
+    assert_eq!(e.flight.last().unwrap().command, 179);
+
+    inject_flight_ack(&mut e, 179, 0, 30_110);
+    e.tick(30_110);
+    assert_eq!(
+        e.snapshot(30_110).underway_autostart.unwrap().stage,
+        UnderwayStage::SwitchingAuto
+    );
+    assert_eq!(e.flight.last().unwrap().command, 176);
+
+    inject_flight_ack(&mut e, 176, 0, 30_120);
+    e.telemetry.put("mode", 10.0, 30_120, 1);
+    e.tick(30_120);
+    assert_eq!(
+        e.snapshot(30_120).underway_autostart.unwrap().stage,
+        UnderwayStage::Sailing
+    );
+}
+
+#[test]
+fn underway_waiting_gps_cancels_cleanly_on_stop() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(d.path());
+    e.ingest(header(1), heartbeat(1), 100);
+    e.ingest(header(191), heartbeat(191), 100);
+    for (name, value) in [("USV_PROTO", 1.0), ("USV_STAT", 0.0)] {
+        e.telemetry.put(name, value, 100, 191);
+    }
+    for (name, value) in [("gps_fix", 0.0), ("armed", 1.0), ("mode", 5.0)] {
+        e.telemetry.put(name, value, 100, 1);
+    }
+    e.mission.snapshot.draft = Some(usv_core::mission::MissionDraft {
+        version: 1,
+        name: Some("走航区域".into()),
+        kind: Some(usv_core::mission::MissionKind::UnderwaySurvey),
+        speed_mps: None,
+        waypoints: vec![usv_core::mission::Waypoint {
+            lat: 25.31,
+            lon: 110.41,
+            altitude: 0.0,
+            sample: false,
+            timeout_s: 1800,
+            speed_mps: None,
+        }],
+    });
+    e.mission.snapshot.verified = true;
+
+    let id = send(&mut e, 31015, 100);
+    ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+    ingest_event_with_reason(&mut e, &id, "progress", "", "", 2, 115);
+    e.telemetry.put("USV_STAT", 14.0, 120, 191);
+    e.tick(120);
+    assert_eq!(
+        e.snapshot(120).underway_autostart.unwrap().stage,
+        UnderwayStage::WaitingGps
+    );
+
+    let _stop = send(&mut e, 31016, 130);
+    assert_eq!(
+        e.snapshot(130).underway_autostart.unwrap().stage,
+        UnderwayStage::Cancelled
+    );
+    assert!(e.flight.is_empty());
+}
+
+#[test]
+fn underway_rejects_skipped_preflight_when_stat_14_arrives_without_execution_evidence() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = setup_underway_engine(d.path(), 1.0, 5.0);
+    let id = send(&mut e, 31015, 100);
+    ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 120);
+    e.telemetry.put("USV_STAT", 14.0, 500, 191);
+    e.telemetry.put("USV_STOT", 0.0, 500, 191);
+    e.telemetry.put("USV_LTOT", 1.0, 500, 191);
+    e.tick(500);
+
+    // Within grace window, must remain Preparing and never issue HOME/AUTO.
+    let mid = e.snapshot(500).underway_autostart.unwrap();
+    assert_eq!(mid.stage, UnderwayStage::Preparing);
+    assert!(!mid.preflight_skipped);
+    assert!(e.flight.is_empty());
+
+    // After empty-steps grace period, reject false preflight completion and block AUTO.
+    e.tick(2_100);
+    let failed = e.snapshot(2_100).underway_autostart.unwrap();
+    assert_eq!(failed.stage, UnderwayStage::Failed);
+    assert!(failed.preflight_skipped);
+    assert!(e.flight.is_empty());
+    assert!(!e.snapshot(2_100).navigation.auto);
+    assert!(
+        e.intent(
+            Intent::Mode {
+                mode: 10,
+                confirmed: true,
+            },
+            2_100,
+        )
+        .is_err()
+    );
+
+    // Sending 31016 clears the terminal underway banner.
+    let _stop = send(&mut e, 31016, 2_200);
+    assert!(e.snapshot(2_200).underway_autostart.is_none());
 }

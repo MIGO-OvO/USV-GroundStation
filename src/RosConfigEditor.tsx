@@ -7,7 +7,6 @@ export const configTopics = {
   presets: ["采样预设", "/api/preset/auto/"],
   waypoints: ["航点采样配置", "/api/waypoint-sampling"],
   hardware: ["硬件设置", "/api/hardware/config"],
-  lab: ["实验模式", "/api/lab/config"],
 } as const;
 
 export type ConfigTopic = keyof typeof configTopics;
@@ -108,13 +107,6 @@ const labels: Record<string, string> = {
   pollution_metric: "污染物指标",
   hardware: "硬件设置",
   calibration_axes: "默认归零参与轴",
-  lab_mode: "实验模式",
-  profile: "实验模式档位",
-  position_source: "定位数据源",
-  data_source: "分光数据源",
-  bypass_pid_wait: "跳过 PID 等待",
-  real_propulsion_enabled: "联动实船推进",
-  include_lab_data_by_default: "默认纳入实验数据",
   Kp: "比例增益 Kp",
   Ki: "积分增益 Ki",
   Kd: "微分增益 Kd",
@@ -165,9 +157,6 @@ const choices: Record<string, Record<string, string>> = {
   direction: { F: "正转", B: "反转" },
   enable: { E: "启用", D: "停用" },
   vref_mode: { AVDD: "电源参考（AVDD）", INT: "内部参考（INT）" },
-  data_source: { real: "真机硬件（real）", simulated: "模拟数据（simulated）" },
-  position_source: { lab_sim: "实验虚拟航行（lab_sim）", real: "实船定位（real）", none: "无定位（none）" },
-  profile: { semi_hardware: "半实物实验（semi_hardware）", software_only: "纯软件仿真（software_only）" },
 };
 
 function Fields({

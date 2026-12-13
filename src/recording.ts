@@ -19,7 +19,9 @@ export function recordingKind(intent: Intent) {
   if (
     intent.type === "upload_mission" ||
     (intent.type === "mode" && intent.mode === 10) ||
-    (intent.type === "payload" && intent.command === 31015)
+    (intent.type === "payload" &&
+      intent.command === 31015 &&
+      Math.abs((intent.param2 ?? 0) - 1) >= 1e-4)
   )
     return "mission";
   return null;

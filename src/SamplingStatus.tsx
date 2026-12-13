@@ -164,20 +164,25 @@ export function PreflightPipeline({ s }: { s: Snapshot }) {
     Boolean(preflightFailed);
   if (!show) return null;
 
-  const isLabTest = Boolean(
-    underway?.preflight_only ||
-      (latest31015 && Math.abs((latest31015.params[1] ?? 0) - 1) < 1e-4),
-  );
+  const waitingGps = underway?.stage === "waiting_gps";
+  const hasExecutionEvidence = Boolean(latest31015?.event?.attempt_id?.trim());
+  const skipped =
+    Boolean(underway?.preflight_skipped) ||
+    (stat === 14 && Boolean(latest31015?.receipt) && !hasExecutionEvidence);
   const phase =
     latest31015?.event?.preflight_phase ||
-    (stat === 14 || underway?.stage === "done" ? "complete" : undefined);
+    (hasExecutionEvidence &&
+    (stat === 14 || underway?.stage === "done" || waitingGps)
+      ? "complete"
+      : undefined);
   const failed =
+    skipped ||
     underway?.stage === "failed" ||
     latest31015?.state === "failed" ||
     latest31015?.state === "cancelled";
   const failReason = latest31015?.event?.reason?.trim();
   const currentIdx =
-    stat === 14 || phase === "complete"
+    hasExecutionEvidence && !failed && (stat === 14 || phase === "complete")
       ? PREFLIGHT_STEPS.length - 1
       : phase
         ? PREFLIGHT_STEPS.findIndex((step) => step.key === phase)
@@ -189,26 +194,32 @@ export function PreflightPipeline({ s }: { s: Snapshot }) {
       <div className="preflight-pipeline-head">
         <div className="preflight-pipeline-title">
           <strong>走航预准备流水线</strong>
-          <span
-            className={`preflight-mode-chip ${isLabTest ? "lab" : ""}`}
-          >
-            {isLabTest ? "实验室预准备测试 · 不联动飞控" : "走航自动起航"}
-          </span>
+          <span className="preflight-mode-chip">走航自动起航</span>
         </div>
-        <span className={`sampling-state ${failed ? "error" : ""}`}>
+        <span
+          className={`sampling-state ${failed ? "error" : waitingGps ? "warn" : ""}`}
+        >
           {underway?.detail ||
-            (stat === 14
-              ? "预准备已完成，进入连续走航"
-              : failed
-                ? `预准备未完成${failReason ? `：${failReason}` : ""}`
-                : phase
-                  ? `当前阶段：${preflightPhaseNames[phase] ?? phase}`
-                  : "等待设备报告阶段")}
+            (skipped
+              ? "船端未执行真实预准备（请检查船端采样控制器状态）"
+              : hasExecutionEvidence && stat === 14
+                ? "预准备已完成，进入连续走航"
+                : failed
+                  ? `预准备未完成${failReason ? `：${failReason}` : ""}`
+                  : phase
+                    ? `当前阶段：${preflightPhaseNames[phase] ?? phase}`
+                    : "等待设备报告阶段")}
         </span>
       </div>
       <ol className="preflight-steps">
         {PREFLIGHT_STEPS.map((step, idx) => {
-          const isCompleteAll = stat === 14 || phase === "complete" || underway?.stage === "done";
+          const isCompleteAll =
+            hasExecutionEvidence &&
+            !failed &&
+            (stat === 14 ||
+              phase === "complete" ||
+              underway?.stage === "done" ||
+              waitingGps);
           const stepState = isCompleteAll
             ? "done"
             : failed && idx === effectiveIdx

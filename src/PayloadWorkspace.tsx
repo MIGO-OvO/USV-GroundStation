@@ -217,7 +217,6 @@ export function PayloadControls({
   onModeTabChange,
   calibrationAxes: rawCalibrationAxes,
   onCalibrationAxesChange,
-  labSimActive = false,
 }: {
   s: Snapshot;
   send: SendIntent;
@@ -227,7 +226,6 @@ export function PayloadControls({
   onModeTabChange?: (tab: "survey" | "point") => void;
   calibrationAxes?: readonly PumpAxis[];
   onCalibrationAxesChange?: (axes: PumpAxis[]) => void;
-  labSimActive?: boolean;
 }) {
   const calibrationAxes = normalizeCalibrationAxes(rawCalibrationAxes);
   const calibrationMask = encodeCalibrationAxesMask(calibrationAxes);
@@ -262,12 +260,9 @@ export function PayloadControls({
     }
   }, [controlledModeTab, surveyRunning, pointRunning, missionKind]);
 
-  function actionConfirmation(c: number, param2 = 0) {
-    if (c === 31015 && param2 === 1) {
-      return `对无人船 ${s.telemetry.system_id} 启动实验室预准备测试（31015）。仅在原地依次执行分光、归零、补偿、油相分离、进样、基线校验等载荷预准备流程，绝不联动飞控设 HOME、切 AUTO 或解锁推进；完成后可点击“停止走航”结束测试。`;
-    }
+  function actionConfirmation(c: number) {
     if (c === 31015) {
-      return `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（必要时自动启动分光并以稳定 10 秒信号设基线），完成后自动把当前位置设为 HOME 并切 AUTO 起航；任务完成并完成原地收尾后自动 RTL 返航。`;
+      return `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（预准备阶段不检查 GPS；必要时自动启动分光并以稳定 10 秒信号设基线），预准备完成后检查 GPS 并自动设 HOME、切 AUTO 起航（若 GPS 尚无效则暂停等待 GPS 就绪）；任务完成并完成原地收尾后自动 RTL 返航。`;
     }
     if (c === 31014) {
       return `对无人船 ${s.telemetry.system_id} 执行归零校准（参与轴：${formatCalibrationAxes(calibrationAxes)}）。`;
@@ -328,7 +323,7 @@ export function PayloadControls({
               param2,
               confirmed: true,
             },
-            actionConfirmation(c, param2),
+            actionConfirmation(c),
           )
         }
       >
@@ -386,14 +381,7 @@ export function PayloadControls({
           surveyRunning ? (
             renderActionButton(31016, { className: "stop-soft payload-cta" })
           ) : (
-            <div className="payload-primary-split">
-              {renderActionButton(31014, {
-                className: "payload-prep-btn",
-                icon: "calibrate",
-                label: "泵组归零",
-              })}
-              {renderActionButton(31015, { className: "primary payload-cta" })}
-            </div>
+            renderActionButton(31015, { className: "primary payload-cta" })
           )
         ) : pointRunning ? (
           stat === 11 ? (
@@ -402,14 +390,7 @@ export function PayloadControls({
             renderActionButton(31012, { className: "stop-soft payload-cta" })
           )
         ) : (
-          <div className="payload-primary-split">
-            {renderActionButton(31014, {
-              className: "payload-prep-btn",
-              icon: "calibrate",
-              label: "泵组归零",
-            })}
-            {renderActionButton(31010, { className: "primary payload-cta" })}
-          </div>
+          renderActionButton(31010, { className: "primary payload-cta" })
         )}
         {renderActionButton(31011, {
           className: "danger-outline payload-full-btn",
@@ -516,14 +497,6 @@ export function PayloadControls({
                 ? "payload-cta"
                 : "primary payload-cta",
             })}
-            {renderActionButton(31015, {
-              className: "payload-full-btn",
-              label: "仅测预准备（实验室）",
-              param2: 1,
-              extraDisabled: labSimActive,
-              disabledTitle:
-                "当前处于模拟数据源（lab_mode = simulated），请先关闭模拟模式后再测试真机预准备",
-            })}
             {renderActionButton(31016, {
               className: "stop-soft payload-full-btn",
             })}
@@ -572,7 +545,6 @@ export default function PayloadWorkspace({
   onRequest,
   missionKind,
   onCalibrationAxesChange,
-  labSimActive = false,
 }: {
   s: Snapshot;
   preferences: Preferences;
@@ -582,7 +554,6 @@ export default function PayloadWorkspace({
   onRequest: (id: string) => void;
   missionKind?: MissionKind;
   onCalibrationAxesChange?: (axes: PumpAxis[]) => void;
-  labSimActive?: boolean;
 }) {
   const [signal, setSignal] = useState<"voltage" | "absorbance">("voltage");
   const health = useRos(
@@ -693,7 +664,6 @@ export default function PayloadWorkspace({
               missionKind={missionKind}
               calibrationAxes={preferences.calibrationAxes}
               onCalibrationAxesChange={onCalibrationAxesChange}
-              labSimActive={labSimActive}
             />
             <div className="latest-command">
               <h3>最近请求</h3>

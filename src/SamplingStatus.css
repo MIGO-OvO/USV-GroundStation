@@ -33,6 +33,10 @@
 .sampling-state.error {
   color: var(--danger);
 }
+.sampling-state.warn {
+  color: var(--warning);
+  font-weight: 500;
+}
 .sampling-stages {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -376,11 +380,6 @@
   border: 1px solid var(--line);
   background: var(--panel-alt);
   color: var(--muted);
-}
-.preflight-mode-chip.lab {
-  color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
-  background: var(--accent-soft);
 }
 .preflight-steps {
   display: grid;

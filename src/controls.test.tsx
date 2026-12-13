@@ -12,7 +12,7 @@ import { emptySnapshot } from "./backend";
 import { PayloadControls } from "./PayloadWorkspace";
 import { Timeline } from "./Diagnostics";
 import { Reading } from "./ui";
-import App, { LabModeBanner } from "./App";
+import App from "./App";
 import Settings from "./Settings";
 
 const mock = vi.hoisted(() => ({
@@ -435,7 +435,7 @@ it("isolates Cockpit survey vs point payload tabs and reduces stop clutter", () 
     "true",
   );
   expect(within(payloadSection).getByRole("button", { name: "点采样" })).toBeInTheDocument();
-  expect(within(payloadSection).getByRole("button", { name: "泵组归零" })).toBeInTheDocument();
+  expect(within(payloadSection).queryByRole("button", { name: "泵组归零" })).toBeNull();
   expect(within(payloadSection).getByRole("button", { name: "载荷全停" })).toBeInTheDocument();
   expect(within(payloadSection).queryByRole("button", { name: "启动走航" })).toBeNull();
   expect(within(payloadSection).queryByRole("button", { name: "停止走航" })).toBeNull();
@@ -632,7 +632,7 @@ it("structures Sampling payload controls by active mission kind and separates po
   expect(screen.queryByRole("button", { name: "启动走航" })).toBeNull();
 });
 
-it("lets operators unselect unmounted X axis and test lab preflight without mission/flight", () => {
+it("lets operators unselect unmounted X axis and keeps lab preflight controls removed across workspaces", () => {
   localStorage.setItem(
     "usv.mission",
     JSON.stringify({
@@ -654,6 +654,8 @@ it("lets operators unselect unmounted X axis and test lab preflight without miss
 
   render(<App />);
   fireEvent.click(screen.getByRole("button", { name: /^采样$/ }));
+
+  expect(screen.queryByRole("button", { name: /仅测预准备/ })).toBeNull();
 
   const axisGroup = screen.getByRole("group", { name: "归零参与轴" });
   expect(within(axisGroup).getByRole("button", { name: "X 轴" })).toHaveAttribute(
@@ -679,63 +681,104 @@ it("lets operators unselect unmounted X axis and test lab preflight without miss
     confirmed: true,
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "仅测预准备（实验室）" }));
-  const preflightDialog = screen.getByRole("dialog");
-  expect(preflightDialog).toHaveTextContent("绝不联动飞控设 HOME");
-  fireEvent.click(within(preflightDialog).getByRole("button", { name: "取消" }));
-
-  const directSend = vi.fn().mockResolvedValue(undefined);
-  render(
-    <PayloadControls
-      s={mock.snapshot}
-      send={directSend}
-      missionKind="underway_survey"
-    />,
-  );
-  const labButtons = screen.getAllByRole("button", { name: "仅测预准备（实验室）" });
-  fireEvent.click(labButtons[labButtons.length - 1]);
-  expect(directSend).toHaveBeenCalledWith(
-    {
-      type: "payload",
-      command: 31015,
-      param1: 0,
-      param2: 1,
-      confirmed: true,
-    },
-    expect.stringContaining("绝不联动飞控设 HOME"),
-  );
+  fireEvent.click(screen.getByRole("button", { name: /^诊断$/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Jetson / ROS" }));
+  expect(screen.queryByText(/台架联调 · 载荷预准备单测/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /仅测预准备/ })).toBeNull();
 });
 
-it("displays simulated lab_mode warning banner, disables lab preflight test, and invokes callbacks", () => {
+it("prevents false ready checkmarks when preflight was skipped and warns operator when pausing for GPS after preflight", () => {
+  localStorage.setItem(
+    "usv.mission",
+    JSON.stringify({
+      version: 1,
+      name: "东湖走航",
+      kind: "underway_survey",
+      waypoints: [
+        { lat: 25.314, lon: 110.412, altitude: 0, sample: false, timeout_s: 1800 },
+      ],
+    }),
+  );
   mock.snapshot.link = "connected";
   mock.snapshot.payload_online = true;
   mock.snapshot.telemetry.system_id = 1;
   mock.snapshot.actions = mock.snapshot.actions.map((a) => ({ ...a, allowed: true }));
-  mock.snapshot.telemetry.fields.USV_LAB = {
-    value: 2,
+  mock.snapshot.telemetry.fields.USV_STAT = {
+    value: 14,
     received_ms: 0,
-    sequence: 1,
+    sequence: 2,
     source_component: 191,
   };
+  mock.snapshot.underway_autostart = {
+    request_id: "r-skipped",
+    stage: "failed",
+    detail: "船端未执行真实载荷预准备即直接进入走航态",
+    flight_id: null,
+    started_ms: 0,
+    stage_ms: 100,
+    preflight_skipped: true,
+  };
+  mock.snapshot.requests = [
+    {
+      id: "r-skipped",
+      target_system: 1,
+      sender_system: 254,
+      sender_component: 190,
+      session: 1,
+      request: 1,
+      command: 31015,
+      params: [0, 0],
+      created_unix_ms: 1000,
+      clock_id: mock.snapshot.clock_id,
+      created_ms: 0,
+      last_send_ms: 0,
+      attempts: 1,
+      retry_allowed: false,
+      generation: mock.snapshot.telemetry.generation,
+      state: "accepted",
+      receipt: true,
+      seq: 1,
+      retired: false,
+      observed_running: false,
+      end_status_seq: null,
+      stop_targets: [],
+      cleanup_failed: false,
+      event: {
+        v: 1,
+        session: 1,
+        request: 1,
+        seq: 1,
+        command: 31015,
+        sender_system: 1,
+        sender_component: 191,
+        tcp_session: 1,
+        phase: "request",
+        outcome: "accepted",
+        reason: "",
+        attempt_id: "",
+        preflight_phase: "",
+        cleanup_failed: false,
+      },
+      timeline: [{ at_ms: 0, clock_id: mock.snapshot.clock_id, name: "request", detail: "" }],
+    },
+  ];
 
-  render(<App />);
-  const banner = screen.getByRole("alert");
-  expect(banner).toHaveTextContent("实验模拟模式");
-  fireEvent.click(screen.getByRole("button", { name: /^采样$/ }));
-  fireEvent.click(screen.getByRole("tab", { name: "连续走航" }));
-  expect(screen.getByRole("button", { name: "仅测预准备（实验室）" })).toBeDisabled();
+  const view = render(<App />);
+  const checklist = screen.getByRole("list", { name: "走航与采样就绪检查" });
+  expect(within(checklist).getByText("预准备未执行")).toBeInTheDocument();
+  expect(within(checklist).queryByText("走航就绪")).toBeNull();
 
-  const onDisable = vi.fn();
-  const onJump = vi.fn();
-  render(
-    <LabModeBanner
-      labCode={2}
-      canConfigure={true}
-      busy={false}
-      onDisableSimulated={onDisable}
-      onOpenSamplingConfig={onJump}
-    />,
-  );
-  fireEvent.click(screen.getAllByRole("button", { name: "关闭模拟模式（切回真机）" })[1]);
-  expect(onDisable).toHaveBeenCalledTimes(1);
+  mock.snapshot.underway_autostart = {
+    request_id: "r-wait-gps",
+    stage: "waiting_gps",
+    detail: "预准备已完成，当前 GPS 无效，已暂停切 AUTO；请等待 GPS 定位就绪后自动起航",
+    flight_id: null,
+    started_ms: 0,
+    stage_ms: 200,
+  };
+  mock.snapshot.requests[0].event!.attempt_id = "att-real";
+  view.rerender(<App />);
+  const gpsAlert = screen.getByRole("alert", { hidden: false });
+  expect(gpsAlert).toHaveTextContent("已暂停切 AUTO");
+  expect(within(checklist).getByText("等待 GPS 定位起航")).toBeInTheDocument();
 });

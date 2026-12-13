@@ -30,11 +30,6 @@ type SurveyFinish = {
   survey_tail_flush_margin_s: number;
   survey_tail_flush_rpm: number;
 };
-type LabModeConfig = {
-  enabled: boolean;
-  data_source: "real" | "simulated";
-  bypass_pid_wait: boolean;
-};
 type SamplingPayload = {
   sampling_sequence: Sequence;
   preflight: Preflight;
@@ -43,14 +38,11 @@ type SamplingPayload = {
   hasCalibrationAxes: boolean;
   surveyFinish: SurveyFinish;
   hasSurveyFinish: boolean;
-  labMode: LabModeConfig;
-  hasLabMode: boolean;
 };
 type SavePayload = {
   sampling_sequence: Sequence;
   pump_settings?: { preflight: Preflight; calibration_axes?: Axis[] };
   mapping_profile?: SurveyFinish;
-  lab_mode?: LabModeConfig;
 };
 type Draft = {
   steps: Step[];
@@ -63,9 +55,6 @@ type Draft = {
   reactionLagS: string;
   tailFlushMarginS: string;
   tailFlushRpm: string;
-  labEnabled: boolean;
-  labDataSource: "real" | "simulated";
-  labBypassPidWait: boolean;
 };
 
 const defaultPreflight: Preflight = {
@@ -77,11 +66,6 @@ const defaultSurveyFinish: SurveyFinish = {
   survey_reaction_lag_s: 0,
   survey_tail_flush_margin_s: 5,
   survey_tail_flush_rpm: 0,
-};
-const defaultLabMode: LabModeConfig = {
-  enabled: false,
-  data_source: "simulated",
-  bypass_pid_wait: true,
 };
 
 function readConfig(result: unknown): SamplingPayload {
@@ -103,18 +87,6 @@ function readConfig(result: unknown): SamplingPayload {
   const calibrationAxes = hasCalibrationAxes
     ? normalizeCalibrationAxes(pumpSettings?.calibration_axes)
     : [...axes];
-  const rawLabMode = isConfig(root.lab_mode) ? root.lab_mode : null;
-  const hasLabMode = Boolean(rawLabMode);
-  const rawDataSource = String(rawLabMode?.data_source ?? "simulated")
-    .trim()
-    .toLowerCase();
-  const labMode: LabModeConfig = rawLabMode
-    ? {
-        enabled: Boolean(rawLabMode.enabled),
-        data_source: rawDataSource === "real" ? "real" : "simulated",
-        bypass_pid_wait: rawLabMode.bypass_pid_wait !== false,
-      }
-    : { ...defaultLabMode };
   const rawPreflight =
     pumpSettings && isConfig(pumpSettings.preflight)
       ? pumpSettings.preflight
@@ -169,8 +141,6 @@ function readConfig(result: unknown): SamplingPayload {
       hasCalibrationAxes,
       surveyFinish,
       hasSurveyFinish,
-      labMode,
-      hasLabMode,
     };
   }
   const oil_axis =
@@ -204,8 +174,6 @@ function readConfig(result: unknown): SamplingPayload {
     hasCalibrationAxes,
     surveyFinish,
     hasSurveyFinish,
-    labMode,
-    hasLabMode,
   };
 }
 
@@ -221,9 +189,6 @@ function toDraft(payload: SamplingPayload): Draft {
     reactionLagS: String(payload.surveyFinish.survey_reaction_lag_s),
     tailFlushMarginS: String(payload.surveyFinish.survey_tail_flush_margin_s),
     tailFlushRpm: String(payload.surveyFinish.survey_tail_flush_rpm),
-    labEnabled: payload.labMode.enabled,
-    labDataSource: payload.labMode.data_source,
-    labBypassPidWait: payload.labMode.bypass_pid_wait,
   };
 }
 
@@ -342,11 +307,6 @@ function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
   if (!calibration_axes.length) {
     throw new Error("至少选择一个归零参与轴");
   }
-  const labMode: LabModeConfig = {
-    enabled: draft.labEnabled,
-    data_source: draft.labDataSource,
-    bypass_pid_wait: draft.labBypassPidWait,
-  };
   const preflight: Preflight = {
     oil_axis,
     separation_turns,
@@ -366,8 +326,6 @@ function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
   const includeSurveyFinish =
     loaded.hasSurveyFinish ||
     configJSON(surveyFinish) !== configJSON(loaded.surveyFinish);
-  const includeLabMode =
-    loaded.hasLabMode || configJSON(labMode) !== configJSON(loaded.labMode);
   const pumpSettingsBody: { preflight: Preflight; calibration_axes?: Axis[] } | undefined =
     includePreflight || includeCalibrationAxes
       ? {
@@ -379,7 +337,6 @@ function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
     sampling_sequence: { steps, loop_count },
     ...(pumpSettingsBody ? { pump_settings: pumpSettingsBody } : {}),
     ...(includeSurveyFinish ? { mapping_profile: surveyFinish } : {}),
-    ...(includeLabMode ? { lab_mode: labMode } : {}),
   };
 }
 
@@ -420,6 +377,7 @@ export function useSamplingConfig(s: Snapshot) {
     payload: SamplingPayload,
     sent: SavePayload | null,
     retain = false,
+    silent = false,
   ) {
     setLoaded({ vessel: target, payload });
     setPending(null);
@@ -436,21 +394,22 @@ export function useSamplingConfig(s: Snapshot) {
         (payload.hasSurveyFinish &&
           configJSON(payload.surveyFinish) ===
             configJSON(sent.mapping_profile))) &&
-      (!sent.lab_mode ||
-        (payload.hasLabMode &&
-          configJSON(payload.labMode) === configJSON(sent.lab_mode))) &&
       configJSON(payload.sampling_sequence) ===
         configJSON(sent.sampling_sequence);
     if (!retain || verified) setDraft(toDraft(payload));
+    if (silent && !sent) return;
     if (!sent) report("已读取船端配置");
     else if (verified) report("采样配置已保存并核对");
     else report("船端配置与草稿不同，草稿已保留", true);
   }
 
-  async function read() {
-    if (vessel === null || busy) return;
+  async function read(options?: {
+    silent?: boolean;
+  }): Promise<SamplingPayload | null> {
+    if (vessel === null || busy) return null;
+    const silent = Boolean(options?.silent);
     setBusy("read");
-    report();
+    if (!silent) report();
     try {
       const payload = readConfig(await request("GET"));
       acceptRead(
@@ -458,9 +417,12 @@ export function useSamplingConfig(s: Snapshot) {
         payload,
         sameVessel ? pending : null,
         sameVessel && dirty,
+        silent,
       );
+      return payload;
     } catch (error) {
-      report(String(error), true);
+      if (!silent) report(String(error), true);
+      return null;
     } finally {
       setBusy(null);
     }
@@ -830,52 +792,6 @@ export default function SamplingConfiguration({
             <span className="caption">
               取消未安装电机的空置轴（如 X 轴），避免归零触发 SENSOR_ERR
             </span>
-          </div>
-          <div className="sampling-preflight">
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={draft.labEnabled}
-                onChange={(e) =>
-                  edit({ ...draft, labEnabled: e.target.checked })
-                }
-              />
-              启用实验模式（lab_mode）
-            </label>
-            <label className="ros-config-field">
-              实验数据源
-              <select
-                value={draft.labDataSource}
-                onChange={(e) =>
-                  edit({
-                    ...draft,
-                    labDataSource: e.target.value === "real" ? "real" : "simulated",
-                  })
-                }
-              >
-                <option value="real">真机硬件数据（real）</option>
-                <option value="simulated">模拟数据（simulated）</option>
-              </select>
-            </label>
-            <label className="checkbox">
-              <input
-                type="checkbox"
-                checked={draft.labBypassPidWait}
-                onChange={(e) =>
-                  edit({ ...draft, labBypassPidWait: e.target.checked })
-                }
-              />
-              实验手动单采跳过 PID 等待
-            </label>
-            {draft.labEnabled && draft.labDataSource === "simulated" ? (
-              <p className="payload-mode-notice" role="status">
-                注意：当前为模拟数据源（simulated），走航 31015 将跳过真实泵组与预准备直接完成。实船或真机预准备测试请关闭实验模式，或切为真机硬件数据（real）。
-              </p>
-            ) : (
-              <span className="caption">
-                实船走航建议关闭实验模式；仅台架虚拟航行时按需开启
-              </span>
-            )}
           </div>
           <div className="sampling-steps">
             <div className="sampling-step-list">

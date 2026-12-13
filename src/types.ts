@@ -266,7 +266,7 @@ export interface Snapshot {
     flight_id?: string | null;
     started_ms: number;
     stage_ms: number;
-    preflight_only?: boolean;
+    preflight_skipped?: boolean;
   } | null;
 }
 export type Intent =

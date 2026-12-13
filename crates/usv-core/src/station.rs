@@ -8,7 +8,7 @@ use crate::{
     ros_radio,
     telemetry::Telemetry,
     transport::{ConnectionConfig, SavedConnection, Transport},
-    underway::UnderwayAutostart,
+    underway::{UnderwayAutostart, UnderwayStage},
     wire::{self, WireMessage, standard::*},
 };
 use mavlink::{MavHeader, Message};
@@ -571,6 +571,11 @@ impl Engine {
         }
         Ok(())
     }
+    pub(crate) fn gps_ready(&self, now: u64) -> bool {
+        self.telemetry.get("gps_fix", now).is_some_and(|v| v >= 3.0)
+            && self.telemetry.get("latitude", now).is_some()
+            && self.telemetry.get("longitude", now).is_some()
+    }
     pub(crate) fn nav_gate(&self, mode: Option<u32>, armed: bool, now: u64) -> Result<()> {
         if !self.telemetry.connected(now) {
             return Err("等待飞控心跳".into());
@@ -587,11 +592,7 @@ impl Engine {
         if mode.is_none() && self.telemetry.get("armed", now) != Some(0.0) {
             return Err("等待新鲜的推进上锁状态".into());
         }
-        if matches!(mode, Some(5 | 10 | 11))
-            && (self.telemetry.get("gps_fix", now).is_none_or(|v| v < 3.0)
-                || self.telemetry.get("latitude", now).is_none()
-                || self.telemetry.get("longitude", now).is_none())
-        {
+        if matches!(mode, Some(5 | 10 | 11)) && !self.gps_ready(now) {
             return Err("等待新鲜 GPS 定位及位置".into());
         }
         Ok(())
@@ -636,6 +637,13 @@ impl Engine {
                 return Err("等待载荷遥测".into());
             }
             let stat = self.telemetry.get("USV_STAT", now);
+            if self
+                .underway
+                .as_ref()
+                .is_some_and(|u| u.preflight_skipped || u.stage == UnderwayStage::Preparing)
+            {
+                return Err("等待真实走航预准备完成后再启动 AUTO".into());
+            }
             if stat == Some(8.0) {
                 return Err("等待走航预准备完成后再启动 AUTO".into());
             }
@@ -987,15 +995,11 @@ impl Engine {
                     return Err("操作员尚未确认载荷操作".into());
                 }
                 if matches!(command, 31011 | 31016) {
-                    self.cancel_underway("操作员停止走航，自动起航/返航已取消", now);
+                    self.stop_or_clear_underway("操作员停止走航，自动起航/返航已取消", now);
                 }
                 let id = self.create_payload(command, [param1, param2], now)?;
                 if command == 31015 {
-                    if (param2 - 1.0).abs() < 1e-4 {
-                        self.start_underway_preflight_test(id.clone(), now);
-                    } else {
-                        self.start_underway_autostart(id.clone(), now);
-                    }
+                    self.start_underway_autostart(id.clone(), now);
                 }
                 Ok(json!({"request_id":id}))
             }
@@ -2057,9 +2061,7 @@ impl Engine {
         let unlocked = !self.safety.emergency_latched
             && !self.safety.outputs_unknown
             && self.identity_error.is_none();
-        let gps = self.telemetry.get("gps_fix", now).is_some_and(|v| v >= 3.0)
-            && self.telemetry.get("latitude", now).is_some()
-            && self.telemetry.get("longitude", now).is_some();
+        let gps = self.gps_ready(now);
         let actions = (31010..=31019)
             .map(|command| {
                 let result = self.payload_gate(command, now);

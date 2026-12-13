@@ -30,7 +30,6 @@ import type {
   PumpAxis,
 } from "./types";
 import { useStation, native, android, object, call } from "./backend";
-import { controlArgs } from "./rosAccess";
 import { useSamplingConfig } from "./SamplingConfiguration";
 import {
   SPEED_RATIO_PRESETS,
@@ -153,7 +152,6 @@ function Cockpit({
   onOpenDataCenter,
   onLocationError,
   onCalibrationAxesChange,
-  labSimActive = false,
 }: {
   s: Snapshot;
   preferences: Preferences;
@@ -164,7 +162,6 @@ function Cockpit({
   onOpenDataCenter: () => void;
   onLocationError: (error: string | null) => void;
   onCalibrationAxesChange?: (axes: PumpAxis[]) => void;
-  labSimActive?: boolean;
 }) {
   const [dismissedSurveyId, setDismissedSurveyId] = useState<string | null>(
     null,
@@ -226,6 +223,15 @@ function Cockpit({
       setPayloadMode("point");
     }
   }, [surveyRunning, pointRunning, activeKind]);
+  const latestSurvey = [...s.requests]
+    .reverse()
+    .find((r) => r.command === 31015);
+  const surveyTrulyReady =
+    status === 14 &&
+    !s.underway_autostart?.preflight_skipped &&
+    (!latestSurvey ||
+      !latestSurvey.receipt ||
+      Boolean(latestSurvey.event?.attempt_id?.trim()));
   const needsPayloadChecklist =
     s.link === "connected" &&
     (activeKind === "underway_survey" || activeKind === "waypoint_sampling") &&
@@ -233,10 +239,7 @@ function Cockpit({
       !gpsReady ||
       !spectroReady ||
       !baselineReady ||
-      (activeKind === "underway_survey" && status !== 14));
-  const latestSurvey = [...s.requests]
-    .reverse()
-    .find((r) => r.command === 31015);
+      (activeKind === "underway_survey" && !surveyTrulyReady));
   const showSurveyDone =
     latestSurvey &&
     latestSurvey.retired &&
@@ -261,21 +264,33 @@ function Cockpit({
     ["failed", "unknown", "cancelled"].includes(latestPayloadReq.state)
       ? latestPayloadReq
       : null;
+  const underwayWaitingGps = s.underway_autostart?.stage === "waiting_gps";
   const abnormalFlight =
     latest && ["failed", "unknown"].includes(latest.state) ? latest : null;
-  const cockpitAlert = abnormalReq
+  const cockpitAlert = underwayWaitingGps
     ? {
-        key: `req:${abnormalReq.id}:${abnormalReq.state}`,
-        text: `${commands[abnormalReq.command] ?? `命令 ${abnormalReq.command}`}：${requestLabel(abnormalReq)}`,
-        requestId: abnormalReq.id,
+        key: "underway:waiting_gps",
+        text:
+          s.underway_autostart?.detail ||
+          "预准备已完成，GPS 无效，已暂停切 AUTO；请等待 GPS 定位就绪",
+        requestId: s.underway_autostart?.request_id ?? null,
+        tone: "warn" as const,
       }
-    : abnormalFlight
+    : abnormalReq
       ? {
-          key: `flight:${abnormalFlight.id}:${abnormalFlight.state}`,
-          text: `${abnormalFlight.name}：${stateText[abnormalFlight.state] ?? abnormalFlight.state}`,
-          requestId: null as string | null,
+          key: `req:${abnormalReq.id}:${abnormalReq.state}`,
+          text: `${commands[abnormalReq.command] ?? `命令 ${abnormalReq.command}`}：${requestLabel(abnormalReq)}`,
+          requestId: abnormalReq.id,
+          tone: "danger" as const,
         }
-      : null;
+      : abnormalFlight
+        ? {
+            key: `flight:${abnormalFlight.id}:${abnormalFlight.state}`,
+            text: `${abnormalFlight.name}：${stateText[abnormalFlight.state] ?? abnormalFlight.state}`,
+            requestId: null as string | null,
+            tone: "danger" as const,
+          }
+        : null;
   const livePayloadSummary = !s.payload_online
     ? null
     : status === 8
@@ -406,7 +421,10 @@ function Cockpit({
         </div>
         <aside className="operations-panel">
           {cockpitAlert && cockpitAlert.key !== dismissedAlertKey && (
-            <div className="cockpit-alert-strip" role="alert">
+            <div
+              className={`cockpit-alert-strip${cockpitAlert.tone === "warn" ? " warn" : ""}`}
+              role="alert"
+            >
               <span className="cockpit-alert-text">
                 <AlertTriangle size={14} aria-hidden="true" />
                 {cockpitAlert.text}
@@ -561,30 +579,34 @@ function Cockpit({
                 </li>
                 {activeKind === "underway_survey" ? (
                   <li
-                    className={`preflight-wide ${status === 14 ? "ready" : status === 8 ? "active" : "pending"}`}
+                    className={`preflight-wide ${underwayWaitingGps ? "warn" : surveyTrulyReady ? "ready" : status === 8 ? "active" : "pending"}`}
                   >
                     <span className="preflight-label">
-                      {status === 14 ? (
+                      {surveyTrulyReady && !underwayWaitingGps ? (
                         <Check size={12} aria-hidden="true" />
                       ) : (
                         <Circle size={10} aria-hidden="true" />
                       )}
-                      {status === 14
-                        ? s.underway_autostart?.preflight_only
-                          ? "实验室预准备通过"
-                          : "走航就绪"
-                        : status === 8
-                          ? preflightLabel
-                          : "走航预准备"}
+                      {underwayWaitingGps
+                        ? "等待 GPS 定位起航"
+                        : surveyTrulyReady
+                          ? "走航就绪"
+                          : s.underway_autostart?.preflight_skipped
+                            ? "预准备未执行"
+                            : status === 14
+                              ? "走航预准备待核验"
+                              : status === 8
+                                ? preflightLabel
+                                : "走航预准备"}
                     </span>
-                    {status !== 14 && status !== 8 && (
+                    {!surveyTrulyReady && status !== 8 && (
                       <button
                         type="button"
                         className="text-button"
                         disabled={!startSurveyAction?.allowed}
                         title={
                           startSurveyAction?.reason ||
-                          "原地预准备（自动启动分光与基线），完成后自动设 HOME 并切 AUTO 起航"
+                          "原地预准备（不检查 GPS；自动启动分光与基线），完成后检查 GPS 并设 HOME 切 AUTO 起航"
                         }
                         onClick={() =>
                           void send(
@@ -595,7 +617,7 @@ function Cockpit({
                               param2: 0,
                               confirmed: true,
                             },
-                            `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（必要时自动启动分光并以稳定 10 秒信号设基线），完成后自动把当前位置设为 HOME 并切 AUTO 起航；任务完成并完成原地收尾后自动 RTL 返航。`,
+                            `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（预准备阶段不检查 GPS；必要时自动启动分光并以稳定 10 秒信号设基线），预准备完成后检查 GPS 并自动设 HOME、切 AUTO 起航（若 GPS 尚无效则暂停等待 GPS 就绪）；任务完成并完成原地收尾后自动 RTL 返航。`,
                           )
                         }
                       >
@@ -850,7 +872,7 @@ function Cockpit({
                   type="button"
                   role="tab"
                   aria-selected={payloadMode === "survey"}
-                  className={payloadMode === "survey" ? "active" : ""}
+                  className={`cockpit-mode-tab-btn${payloadMode === "survey" ? " active" : ""}`}
                   onClick={() => setPayloadMode("survey")}
                 >
                   走航
@@ -859,7 +881,7 @@ function Cockpit({
                   type="button"
                   role="tab"
                   aria-selected={payloadMode === "point"}
-                  className={payloadMode === "point" ? "active" : ""}
+                  className={`cockpit-mode-tab-btn${payloadMode === "point" ? " active" : ""}`}
                   onClick={() => setPayloadMode("point")}
                 >
                   点采
@@ -906,7 +928,6 @@ function Cockpit({
               onModeTabChange={setPayloadMode}
               calibrationAxes={preferences.calibrationAxes}
               onCalibrationAxesChange={onCalibrationAxesChange}
-              labSimActive={labSimActive}
             />
           </section>
         </aside>
@@ -932,7 +953,6 @@ export default function App() {
         : { ...prev, calibrationAxes: synced },
     );
   }, [loadedShipAxesKey]);
-  const [labActionBusy, setLabActionBusy] = useState(false);
   const [draft, setDraft] = useState<MissionDraft>(loadDraft);
   const [selectedRequest, setSelectedRequest] = useState("");
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -1059,39 +1079,6 @@ export default function App() {
   const headerVoltage = field(s, "battery_voltage");
   const headerPayloadStat = s.payload_online ? field(s, "USV_STAT") : null;
   const samplingMissionKind = effectiveMissionKind(s.mission.draft ?? draft);
-  const telemetryLabCode = s.payload_online ? field(s, "USV_LAB") : null;
-  const effectiveLabCode =
-    telemetryLabCode !== null
-      ? telemetryLabCode
-      : samplingConfig.draft
-        ? samplingConfig.draft.labEnabled
-          ? samplingConfig.draft.labDataSource === "simulated"
-            ? 2
-            : 1
-          : 0
-        : null;
-  const labSimActive = effectiveLabCode === 2;
-  async function disableSimulatedLabMode() {
-    if (!native || s.telemetry.system_id === null || labActionBusy) return;
-    setLabActionBusy(true);
-    try {
-      await call<unknown>("ros_control", {
-        ...controlArgs(preferences.rosUrl, "POST", "/api/config", {
-          lab_mode: { enabled: false },
-        }),
-        transport: "mavlink",
-        expectedSystem: s.telemetry.system_id,
-      });
-      if (samplingConfig.draft) {
-        await samplingConfig.read();
-      }
-      notify("已关闭模拟实验模式（切回真机模式）");
-    } catch (err) {
-      notify(`关闭模拟模式失败：${String(err)}`, true);
-    } finally {
-      setLabActionBusy(false);
-    }
-  }
   return (
     <div className={`app-shell${locationError ? " has-location-warning" : ""}`}>
       <header
@@ -1225,20 +1212,6 @@ export default function App() {
           </div>
         )}
         <SafetyBanner s={s} send={send} />
-        <LabModeBanner
-          labCode={effectiveLabCode}
-          canConfigure={native && s.link === "connected" && s.telemetry.system_id !== null}
-          busy={labActionBusy}
-          onDisableSimulated={() => void disableSimulatedLabMode()}
-          onOpenSamplingConfig={() => {
-            setWorkspace("sampling");
-            window.setTimeout(() => {
-              document
-                .getElementById("sampling-config")
-                ?.scrollIntoView({ behavior: "smooth" });
-            }, 80);
-          }}
-        />
         {workspace === "cockpit" && (
           <Cockpit
             s={s}
@@ -1259,7 +1232,6 @@ export default function App() {
             onCalibrationAxesChange={(axes) =>
               setPreferences((prev) => ({ ...prev, calibrationAxes: axes }))
             }
-            labSimActive={labSimActive}
           />
         )}
         {workspace === "planner" && (
@@ -1285,7 +1257,6 @@ export default function App() {
             onCalibrationAxesChange={(axes) =>
               setPreferences((prev) => ({ ...prev, calibrationAxes: axes }))
             }
-            labSimActive={labSimActive}
           />
         )}
         {workspace === "diagnostics" && (
@@ -1385,63 +1356,6 @@ export default function App() {
           onConfirm={(name) => void execute(confirmation.intent, name)}
         />
       )}
-    </div>
-  );
-}
-
-export function LabModeBanner({
-  labCode,
-  canConfigure,
-  busy,
-  onDisableSimulated,
-  onOpenSamplingConfig,
-}: {
-  labCode: number | null;
-  canConfigure: boolean;
-  busy: boolean;
-  onDisableSimulated: () => void;
-  onOpenSamplingConfig: () => void;
-}) {
-  if (labCode !== 1 && labCode !== 2) return null;
-  if (labCode === 1) {
-    return (
-      <div className="lab-mode-banner real" role="status">
-        <span>船端当前处于实验模式（真机硬件数据，lab_mode = real）</span>
-        <div className="lab-mode-banner-actions">
-          <button
-            type="button"
-            className="text-button"
-            onClick={onOpenSamplingConfig}
-          >
-            前往采样配置
-          </button>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="lab-mode-banner sim" role="alert">
-      <div className="safety-title">
-        <AlertTriangle size={17} />
-        <strong>船端当前处于实验模拟模式（lab_mode = simulated）</strong>
-        <span>走航 31015 将跳过真实泵组与预准备、仅生成模拟数据；真机/实船作业前请先关闭。</span>
-      </div>
-      <div className="lab-mode-banner-actions">
-        <button
-          type="button"
-          className="text-button"
-          onClick={onOpenSamplingConfig}
-        >
-          前往采样配置
-        </button>
-        <button
-          type="button"
-          disabled={!canConfigure || busy}
-          onClick={onDisableSimulated}
-        >
-          {busy ? "关闭中…" : "关闭模拟模式（切回真机）"}
-        </button>
-      </div>
     </div>
   );
 }

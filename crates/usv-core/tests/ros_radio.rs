@@ -162,8 +162,10 @@ fn selected_api_scope_codec_and_wrong_sender_session_boundaries() {
         "/api/motor/command",
         "/api/diagnostics/export",
         "/api/pid/test",
+        "/api/lab/config",
     ] {
         assert!(!allowed("POST", path));
+        assert!(!allowed("GET", path));
     }
     assert!(allowed("POST", "/api/preset/auto/五圈"));
     assert!(!allowed("POST", "/api/preset/auto/../oops"));
@@ -173,7 +175,6 @@ fn selected_api_scope_codec_and_wrong_sender_session_boundaries() {
         "/api/calibration/offsets",
         "/api/waypoint-sampling",
         "/api/hardware/config",
-        "/api/lab/config",
     ] {
         assert!(allowed("GET", path));
         assert!(allowed("POST", path));

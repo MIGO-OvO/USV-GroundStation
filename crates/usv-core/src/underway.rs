@@ -8,12 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 const FLIGHT_RETRY_TIMEOUT_MS: u64 = 10_000;
+const PREFLIGHT_EVIDENCE_GRACE_MS: u64 = 4_000;
+const PREFLIGHT_EMPTY_STEPS_GRACE_MS: u64 = 1_500;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum UnderwayStage {
     Preparing,
     WaitingArm,
+    WaitingGps,
     SettingHome,
     SwitchingAuto,
     Sailing,
@@ -38,7 +41,11 @@ pub struct UnderwayAutostart {
     pub started_ms: u64,
     pub stage_ms: u64,
     #[serde(default)]
-    pub preflight_only: bool,
+    pub preflight_skipped: bool,
+    #[serde(skip)]
+    pub(crate) baseline_stat_seq: u64,
+    #[serde(skip)]
+    pub(crate) unverified_ready_since_ms: Option<u64>,
 }
 
 impl Engine {
@@ -95,7 +102,9 @@ impl Engine {
             flight_id: None,
             started_ms: now,
             stage_ms: now,
-            preflight_only: false,
+            preflight_skipped: false,
+            baseline_stat_seq: self.telemetry.seq("USV_STAT"),
+            unverified_ready_since_ms: None,
         });
         self.log(
             now,
@@ -109,36 +118,6 @@ impl Engine {
                 "stage": UnderwayStage::Preparing,
                 "detail": detail,
                 "flight_id": None::<String>,
-                "preflight_only": false,
-            }),
-        );
-    }
-
-    pub(crate) fn start_underway_preflight_test(&mut self, request_id: String, now: u64) {
-        let detail = "实验室预准备测试中（仅测试载荷预准备，不联动飞控起航）".to_string();
-        self.underway_retry_since = None;
-        self.underway = Some(UnderwayAutostart {
-            request_id: request_id.clone(),
-            stage: UnderwayStage::Preparing,
-            detail: detail.clone(),
-            flight_id: None,
-            started_ms: now,
-            stage_ms: now,
-            preflight_only: true,
-        });
-        self.log(
-            now,
-            "underway_autostart",
-            "local",
-            None,
-            None,
-            None,
-            json!({
-                "request_id": request_id,
-                "stage": UnderwayStage::Preparing,
-                "detail": detail,
-                "flight_id": None::<String>,
-                "preflight_only": true,
             }),
         );
     }
@@ -150,6 +129,19 @@ impl Engine {
             .is_some_and(|u| !u.stage.is_terminal())
         {
             self.transition_underway(UnderwayStage::Cancelled, detail, None, now);
+        }
+    }
+
+    pub(crate) fn stop_or_clear_underway(&mut self, detail: &str, now: u64) {
+        if self
+            .underway
+            .as_ref()
+            .is_some_and(|u| u.stage.is_terminal())
+        {
+            self.underway = None;
+            self.underway_retry_since = None;
+        } else {
+            self.cancel_underway(detail, now);
         }
     }
 
@@ -196,7 +188,7 @@ impl Engine {
         let rec = self.records.iter().find(|r| r.id == u.request_id).cloned();
 
         match u.stage {
-            UnderwayStage::Preparing | UnderwayStage::WaitingArm => {
+            UnderwayStage::Preparing | UnderwayStage::WaitingArm | UnderwayStage::WaitingGps => {
                 let Some(r) = rec else {
                     self.transition_underway(
                         UnderwayStage::Failed,
@@ -230,7 +222,9 @@ impl Engine {
                     return;
                 }
                 let stat = self.telemetry.get("USV_STAT", now);
-                if u.stage == UnderwayStage::WaitingArm && stat != Some(14.0) {
+                if matches!(u.stage, UnderwayStage::WaitingArm | UnderwayStage::WaitingGps)
+                    && stat != Some(14.0)
+                {
                     self.transition_underway(
                         UnderwayStage::Preparing,
                         "等待走航预准备完成",
@@ -239,30 +233,72 @@ impl Engine {
                     );
                     return;
                 }
-                if r.receipt && stat == Some(14.0) {
-                    if u.preflight_only {
-                        self.transition_underway(
-                            UnderwayStage::Done,
-                            "实验室预准备测试通过（载荷已进入连续走航态，未联动飞控起航；可点击停止走航结束测试）",
-                            None,
-                            now,
-                        );
-                    } else if self.telemetry.get("mode", now) == Some(10.0) {
+                if stat != Some(14.0)
+                    && let Some(item) = self.underway.as_mut()
+                {
+                    item.unverified_ready_since_ms = None;
+                }
+                let fresh_stat_after_start = self.telemetry.seq("USV_STAT") > u.baseline_stat_seq;
+                let has_execution_evidence = r.event.as_ref().is_some_and(|e| {
+                    !e.attempt_id.trim().is_empty()
+                        && (e.phase == "progress"
+                            || (e.phase == "terminal" && e.outcome == "succeeded"))
+                });
+                if r.receipt && stat == Some(14.0) && fresh_stat_after_start {
+                    if !has_execution_evidence {
+                        let since = *self
+                            .underway
+                            .as_mut()
+                            .expect("underway active")
+                            .unverified_ready_since_ms
+                            .get_or_insert(now);
+                        let elapsed = now.saturating_sub(since);
+                        let empty_steps_detected =
+                            self.telemetry.get("USV_STOT", now) == Some(0.0)
+                                && elapsed >= PREFLIGHT_EMPTY_STEPS_GRACE_MS;
+                        if elapsed >= PREFLIGHT_EVIDENCE_GRACE_MS || empty_steps_detected {
+                            if let Some(item) = self.underway.as_mut() {
+                                item.preflight_skipped = true;
+                            }
+                            self.transition_underway(
+                                UnderwayStage::Failed,
+                                "船端未执行真实载荷预准备即直接进入走航态（可能船端程序未更新或未收到执行回执），已拦截假完成与自动起航",
+                                None,
+                                now,
+                            );
+                        }
+                        return;
+                    }
+                    if let Some(item) = self.underway.as_mut() {
+                        item.unverified_ready_since_ms = None;
+                    }
+                    if self.telemetry.get("mode", now) == Some(10.0) {
                         self.transition_underway(
                             UnderwayStage::Sailing,
                             "已手动切 AUTO，未自动设置 HOME",
                             None,
                             now,
                         );
-                    } else if self.telemetry.get("armed", now) == Some(1.0) {
+                    } else if self.telemetry.get("armed", now) != Some(1.0) {
+                        if u.stage != UnderwayStage::WaitingArm {
+                            self.transition_underway(
+                                UnderwayStage::WaitingArm,
+                                "预准备完成，等待解锁后自动起航",
+                                None,
+                                now,
+                            );
+                        }
+                    } else if !self.gps_ready(now) {
+                        if u.stage != UnderwayStage::WaitingGps {
+                            self.transition_underway(
+                                UnderwayStage::WaitingGps,
+                                "预准备已完成，当前 GPS 无效，已暂停切 AUTO（等待有效 GPS 定位后继续起航）",
+                                None,
+                                now,
+                            );
+                        }
+                    } else {
                         self.try_enter_setting_home(now);
-                    } else if u.stage == UnderwayStage::Preparing {
-                        self.transition_underway(
-                            UnderwayStage::WaitingArm,
-                            "预准备完成，等待解锁后自动起航",
-                            None,
-                            now,
-                        );
                     }
                 }
             }
@@ -281,6 +317,15 @@ impl Engine {
                     return;
                 }
                 if fr.state == "accepted" {
+                    if !self.gps_ready(now) {
+                        self.transition_underway(
+                            UnderwayStage::WaitingGps,
+                            "预准备已完成，当前 GPS 无效，已暂停切 AUTO（等待有效 GPS 定位后继续起航）",
+                            None,
+                            now,
+                        );
+                        return;
+                    }
                     if let Err(err) = self.auto_gate(now) {
                         self.retry_or_fail_underway("切换 AUTO 失败", err, now);
                         return;

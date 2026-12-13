@@ -147,7 +147,6 @@ impl RosClient {
             "/api/config",
             "/api/calibration/offsets",
             "/api/manual/status",
-            "/api/lab/config",
             "/api/map/config",
             "/api/map/cache/stats",
             "/api/map/offline-mode",

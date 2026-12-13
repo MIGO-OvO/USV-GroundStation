@@ -115,7 +115,7 @@ describe("SamplingConfiguration survey reaction lag & oil flush settings", () =>
     });
   });
 
-  it("reads, edits, and saves calibration_axes and lab_mode settings", async () => {
+  it("reads, edits, and saves calibration_axes settings", async () => {
     const serverConfig: Record<string, unknown> = {
       sampling_sequence: {
         loop_count: 1,
@@ -140,11 +140,6 @@ describe("SamplingConfiguration survey reaction lag & oil flush settings", () =>
         survey_tail_flush_margin_s: 5,
         survey_tail_flush_rpm: 0,
       },
-      lab_mode: {
-        enabled: true,
-        data_source: "simulated",
-        bypass_pid_wait: true,
-      },
     };
 
     api.call.mockImplementation(async (_cmd, { request }) => {
@@ -159,15 +154,11 @@ describe("SamplingConfiguration survey reaction lag & oil flush settings", () =>
     render(<Harness s={connectedSnapshot()} />);
     fireEvent.click(screen.getByRole("button", { name: "读取船端配置" }));
 
-    const labToggle = await screen.findByLabelText("启用实验模式（lab_mode）");
-    expect(labToggle).toBeChecked();
-    expect(screen.getByText(/当前为模拟数据源/)).toBeInTheDocument();
-
-    const defaultAxesGroup = screen.getByRole("group", { name: "默认归零参与轴" });
+    const defaultAxesGroup = await screen.findByRole("group", { name: "默认归零参与轴" });
+    expect(screen.queryByLabelText(/实验模式/)).toBeNull();
     const xCheck = defaultAxesGroup.querySelectorAll("input")[0] as HTMLInputElement;
     expect(xCheck).toBeChecked();
     fireEvent.click(xCheck);
-    fireEvent.click(labToggle);
     fireEvent.click(screen.getByRole("button", { name: "保存采样配置" }));
 
     await waitFor(() =>
@@ -190,11 +181,6 @@ describe("SamplingConfiguration survey reaction lag & oil flush settings", () =>
         survey_reaction_lag_s: 0,
         survey_tail_flush_margin_s: 5,
         survey_tail_flush_rpm: 0,
-      },
-      lab_mode: {
-        enabled: false,
-        data_source: "simulated",
-        bypass_pid_wait: true,
       },
     });
   });
