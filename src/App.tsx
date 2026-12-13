@@ -19,6 +19,7 @@ import {
   X,
   ShieldCheck,
   Waves,
+  AlertTriangle,
 } from "lucide-react";
 import type {
   Snapshot,
@@ -31,10 +32,14 @@ import { useStation, native, android, object, call } from "./backend";
 import { useSamplingConfig } from "./SamplingConfiguration";
 import {
   SPEED_RATIO_PRESETS,
+  activeTaskRequest,
+  commands,
   effectiveMissionKind,
   field,
   missionKindLabel,
   modes,
+  preflightPhaseNames,
+  requestLabel,
   statuses,
   number,
   ratioFromSpeed,
@@ -43,7 +48,7 @@ import {
   stateText,
   parseMission,
 } from "./format";
-import { Confirm, Evidence, Metric, Reading, RequestSummary } from "./ui";
+import { Confirm, Evidence, Metric, Reading } from "./ui";
 import MapView from "./MapView";
 import Planner from "./Planner";
 import PayloadWorkspace, {
@@ -153,6 +158,9 @@ function Cockpit({
   const [dismissedSurveyId, setDismissedSurveyId] = useState<string | null>(
     null,
   );
+  const [dismissedAlertKey, setDismissedAlertKey] = useState<string | null>(
+    null,
+  );
   const armed = field(s, "armed"),
     mode = field(s, "mode"),
     status = field(s, "USV_STAT"),
@@ -182,10 +190,39 @@ function Cockpit({
     field(s, "USV_VLD") === 1;
   const baselineReady = s.payload_online && field(s, "USV_BSET") === 1;
   const gpsReady = fix !== null && fix >= 3;
+  const activeTaskReq = activeTaskRequest(s);
+  const surveyRunning =
+    s.payload_online &&
+    (status === 14 || (status === 8 && activeTaskReq?.command === 31015));
+  const pointRunning =
+    s.payload_online &&
+    status !== null &&
+    ([1, 2, 11].includes(status) ||
+      (status === 8 && activeTaskReq?.command !== 31015));
+  const [payloadMode, setPayloadMode] = useState<"survey" | "point">(() =>
+    surveyRunning || (!pointRunning && activeKind === "underway_survey")
+      ? "survey"
+      : "point",
+  );
+  useEffect(() => {
+    if (surveyRunning) {
+      setPayloadMode("survey");
+    } else if (pointRunning) {
+      setPayloadMode("point");
+    } else if (activeKind === "underway_survey") {
+      setPayloadMode("survey");
+    } else if (activeKind === "waypoint_sampling") {
+      setPayloadMode("point");
+    }
+  }, [surveyRunning, pointRunning, activeKind]);
   const needsPayloadChecklist =
     s.link === "connected" &&
     (activeKind === "underway_survey" || activeKind === "waypoint_sampling") &&
-    (!s.mission.verified || !gpsReady || !spectroReady || !baselineReady);
+    (!s.mission.verified ||
+      !gpsReady ||
+      !spectroReady ||
+      !baselineReady ||
+      (activeKind === "underway_survey" && status !== 14));
   const latestSurvey = [...s.requests]
     .reverse()
     .find((r) => r.command === 31015);
@@ -198,6 +235,51 @@ function Cockpit({
       latestSurvey.event?.reason === "survey_completed");
   const startSpectroAllowed = s.actions.find((a) => a.command === 31018)?.allowed;
   const setBaselineAllowed = s.actions.find((a) => a.command === 31017)?.allowed;
+  const startSurveyAction = s.actions.find((a) => a.command === 31015);
+  const calibrateAction = s.actions.find((a) => a.command === 31014);
+  const preflightPhase =
+    status === 8 ? activeTaskReq?.event?.preflight_phase : undefined;
+  const preflightLabel = preflightPhase
+    ? `预准备 · ${preflightPhaseNames[preflightPhase] ?? preflightPhase}`
+    : "预准备中";
+  const surveyDrainState =
+    latestSurvey && !latestSurvey.retired ? latestSurvey.event?.state : undefined;
+  const latestPayloadReq = s.requests.at(-1);
+  const abnormalReq =
+    latestPayloadReq &&
+    ["failed", "unknown", "cancelled"].includes(latestPayloadReq.state)
+      ? latestPayloadReq
+      : null;
+  const abnormalFlight =
+    latest && ["failed", "unknown"].includes(latest.state) ? latest : null;
+  const cockpitAlert = abnormalReq
+    ? {
+        key: `req:${abnormalReq.id}:${abnormalReq.state}`,
+        text: `${commands[abnormalReq.command] ?? `命令 ${abnormalReq.command}`}：${requestLabel(abnormalReq)}`,
+        requestId: abnormalReq.id,
+      }
+    : abnormalFlight
+      ? {
+          key: `flight:${abnormalFlight.id}:${abnormalFlight.state}`,
+          text: `${abnormalFlight.name}：${stateText[abnormalFlight.state] ?? abnormalFlight.state}`,
+          requestId: null as string | null,
+        }
+      : null;
+  const livePayloadSummary = !s.payload_online
+    ? null
+    : status === 8
+      ? preflightLabel
+      : status === 4
+        ? "泵组归零校准中"
+        : surveyDrainState === "flushing_oil"
+          ? "收尾 · 原地油相推送"
+          : surveyDrainState === "draining_loop"
+            ? "收尾 · 完成当前循环"
+            : status === 14
+              ? `连续走航 · 循环 ${number(field(s, "USV_LOOP"), 0)}`
+              : status !== null && [1, 2, 11].includes(status)
+                ? `${statuses[status] ?? "采样"} · 步骤 ${number(field(s, "USV_STEP"), 0)} / ${number(field(s, "USV_STOT"), 0)}`
+                : null;
   const fixState =
     fix === null
       ? "neutral"
@@ -312,18 +394,55 @@ function Cockpit({
           </div>
         </div>
         <aside className="operations-panel">
+          {cockpitAlert && cockpitAlert.key !== dismissedAlertKey && (
+            <div className="cockpit-alert-strip" role="alert">
+              <span className="cockpit-alert-text">
+                <AlertTriangle size={14} aria-hidden="true" />
+                {cockpitAlert.text}
+              </span>
+              <div className="button-row">
+                {cockpitAlert.requestId && (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onRequest(cockpitAlert.requestId!)}
+                  >
+                    诊断
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="关闭异常提示"
+                  onClick={() => setDismissedAlertKey(cockpitAlert.key)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+
           <section className="ops-card cockpit-mission-card">
             <div className="section-heading">
               <h2>当前任务</h2>
-              <span
-                className={`state ${s.mission.verified ? "succeeded" : ""}`}
-              >
-                {s.mission.verified
-                  ? "回读一致"
-                  : draft.waypoints.length > 0
-                    ? "待上传"
-                    : "未规划"}
-              </span>
+              <div className="cockpit-card-head-actions">
+                <span
+                  className={`state ${s.mission.verified ? "succeeded" : ""}`}
+                >
+                  {s.mission.verified
+                    ? "回读一致"
+                    : draft.waypoints.length > 0
+                      ? "待上传"
+                      : "未规划"}
+                </span>
+                <button
+                  type="button"
+                  className="text-button cockpit-plan"
+                  onClick={onPlan}
+                >
+                  规划航线 <ArrowRight size={13} />
+                </button>
+              </div>
             </div>
             <div className="cockpit-mission-meta">
               <strong title={missionName}>{missionName}</strong>
@@ -429,20 +548,83 @@ function Cockpit({
                     </button>
                   )}
                 </li>
-                {activeKind === "underway_survey" && (
-                  <li className={status === 14 ? "ready" : "pending"}>
+                {activeKind === "underway_survey" ? (
+                  <li
+                    className={`preflight-wide ${status === 14 ? "ready" : status === 8 ? "active" : "pending"}`}
+                  >
                     <span className="preflight-label">
                       {status === 14 ? (
                         <Check size={12} aria-hidden="true" />
                       ) : (
                         <Circle size={10} aria-hidden="true" />
                       )}
-                      {status === 8
-                        ? "走航预准备中"
-                        : status === 14
-                          ? "走航就绪"
-                          : "走航预准备（先 31015 再切 AUTO）"}
+                      {status === 14
+                        ? "走航就绪"
+                        : status === 8
+                          ? preflightLabel
+                          : "走航预准备"}
                     </span>
+                    {status !== 14 && status !== 8 && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={!startSurveyAction?.allowed}
+                        title={
+                          startSurveyAction?.reason ||
+                          "原地预准备（自动启动分光与基线），完成后自动设 HOME 并切 AUTO 起航"
+                        }
+                        onClick={() =>
+                          void send(
+                            {
+                              type: "payload",
+                              command: 31015,
+                              param1: 0,
+                              param2: 0,
+                              confirmed: true,
+                            },
+                            `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（必要时自动启动分光并以稳定 10 秒信号设基线），完成后自动把当前位置设为 HOME 并切 AUTO 起航；任务完成并完成原地收尾后自动 RTL 返航。`,
+                          )
+                        }
+                      >
+                        开始走航
+                      </button>
+                    )}
+                    {s.underway_autostart && (
+                      <small className="preflight-detail">
+                        {s.underway_autostart.detail}
+                      </small>
+                    )}
+                  </li>
+                ) : (
+                  <li
+                    className={`preflight-wide ${status === 4 ? "active" : "pending"}`}
+                  >
+                    <span className="preflight-label">
+                      <Circle size={10} aria-hidden="true" />
+                      {status === 4 ? "泵组归零中" : "泵组归零"}
+                    </span>
+                    {status !== 4 && (
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={!calibrateAction?.allowed}
+                        title={calibrateAction?.reason || "执行泵组相对零点归零"}
+                        onClick={() =>
+                          void send(
+                            {
+                              type: "payload",
+                              command: 31014,
+                              param1: 0,
+                              param2: 0,
+                              confirmed: true,
+                            },
+                            `对无人船 ${s.telemetry.system_id} 执行归零校准。`,
+                          )
+                        }
+                      >
+                        归零
+                      </button>
+                    )}
                   </li>
                 )}
               </ul>
@@ -476,42 +658,55 @@ function Cockpit({
           )}
 
           <section className="ops-card">
-            <div className="section-heading">
+            <div className="section-heading nav-card-head">
               <h2>航行控制</h2>
-              <button className="text-button cockpit-plan" onClick={onPlan}>
-                规划航线 <ArrowRight size={14} />
-              </button>
-            </div>
-            <div className={`arm-row ${armed === 1 ? "armed" : ""}`}>
-              <div className="arm-status-meta">
-                <span className={armed === 1 ? "warning-text" : "muted"}>
+              <div className={`arm-inline-pill ${armed === 1 ? "armed" : ""}`}>
+                <span
+                  className={`status-dot ${armed === 1 ? "warning" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>
                   {armed === null
-                    ? "解锁状态待更新"
-                    : armed
-                      ? "推进已解锁"
-                      : "推进已上锁"}
+                    ? "待更新"
+                    : armed === 1
+                      ? "已解锁"
+                      : "已上锁"}
                 </span>
-                <span className="mode-label">
-                  {mode === null ? "模式待更新" : (modes[mode] ?? String(mode))}
-                </span>
+                <button
+                  type="button"
+                  className={armed === 1 ? "arm-toggle-btn armed" : "arm-toggle-btn"}
+                  disabled={
+                    armed === 1 ? !s.navigation.disarm : !s.navigation.arm
+                  }
+                  onClick={() =>
+                    void send(
+                      { type: "arm", armed: armed !== 1, confirmed: true },
+                      `对无人船 ${s.telemetry.system_id} 执行${armed === 1 ? "上锁" : "解锁"}。`,
+                    )
+                  }
+                >
+                  {armed === 1 ? "上锁" : "解锁"}
+                </button>
               </div>
+            </div>
+            <div className="mode-segmented" role="group" aria-label="航行模式">
               <button
-                className={armed === 1 ? "" : "primary"}
-                disabled={
-                  armed === 1 ? !s.navigation.disarm : !s.navigation.arm
-                }
+                type="button"
+                className={mode === 0 ? "mode-active" : ""}
+                aria-pressed={mode === 0}
+                disabled={!s.navigation.manual || mode === 0}
                 onClick={() =>
                   void send(
-                    { type: "arm", armed: armed !== 1, confirmed: true },
-                    `对无人船 ${s.telemetry.system_id} 执行${armed === 1 ? "上锁" : "解锁"}。`,
+                    { type: "mode", mode: 0, confirmed: true },
+                    `将无人船 ${s.telemetry.system_id} 切换到 MANUAL 手动模式。切换后由遥控器接管，请先确认油门和转向处于安全位置。`,
                   )
                 }
               >
-                {armed === 1 ? "上锁" : "解锁"}
+                <span className="mode-code">MANUAL</span>{" "}
+                <small className="mode-zh">手动</small>
               </button>
-            </div>
-            <div className="mode-buttons">
               <button
+                type="button"
                 className={mode === 5 ? "mode-active" : ""}
                 aria-pressed={mode === 5}
                 disabled={!s.navigation.loiter}
@@ -524,9 +719,11 @@ function Cockpit({
                   )
                 }
               >
-                LOITER 定点驻留
+                <span className="mode-code">LOITER</span>{" "}
+                <small className="mode-zh">定点</small>
               </button>
               <button
+                type="button"
                 className={mode === 10 ? "mode-active" : ""}
                 aria-pressed={mode === 10}
                 disabled={!s.navigation.auto}
@@ -538,22 +735,11 @@ function Cockpit({
                   )
                 }
               >
-                AUTO 任务
+                <span className="mode-code">AUTO</span>{" "}
+                <small className="mode-zh">任务</small>
               </button>
               <button
-                className={mode === 0 ? "mode-active" : ""}
-                aria-pressed={mode === 0}
-                disabled={!s.navigation.manual || mode === 0}
-                onClick={() =>
-                  void send(
-                    { type: "mode", mode: 0, confirmed: true },
-                    `将无人船 ${s.telemetry.system_id} 切换到 MANUAL 手动模式。切换后由遥控器接管，请先确认油门和转向处于安全位置。`,
-                  )
-                }
-              >
-                MANUAL 手动
-              </button>
-              <button
+                type="button"
                 className={`mode-rtl ${mode === 11 ? "mode-active" : ""}`}
                 aria-pressed={mode === 11}
                 disabled={!s.navigation.rtl}
@@ -564,106 +750,103 @@ function Cockpit({
                   )
                 }
               >
-                RTL 返航
+                <span className="mode-code">RTL</span>{" "}
+                <small className="mode-zh">返航</small>
               </button>
             </div>
-            {s.link === "connected" &&
-              !s.navigation.auto &&
-              s.navigation.auto_reason && (
-                <p className="caption ops-hint">{s.navigation.auto_reason}</p>
-              )}
-            <div className="cockpit-speed-control" aria-label="在线航速调节">
-              <div className="cockpit-speed-head">
-                <span>在线目标航速</span>
-                <small className="muted">
-                  {ratioFromSpeed(liveSpeedMps, referenceSpeed)}% · 参考满速{" "}
-                  {referenceSpeed.toFixed(2)} m/s
-                </small>
-              </div>
-              <div className="cockpit-speed-row">
-                <div
-                  className="speed-ratio-chips"
-                  role="group"
-                  aria-label="在线航速比例"
-                >
-                  {SPEED_RATIO_PRESETS.map((pct) => {
-                    const presetMps = speedFromRatio(pct, referenceSpeed);
-                    const active = Math.abs(liveSpeedMps - presetMps) < 0.015;
-                    return (
-                      <button
-                        key={pct}
-                        type="button"
-                        className={active ? "active" : ""}
-                        aria-pressed={active}
-                        disabled={!s.navigation.change_speed}
-                        onClick={() => setLiveSpeedMps(presetMps)}
-                      >
-                        {pct}%
-                      </button>
-                    );
-                  })}
+            {s.navigation.change_speed && (
+              <div className="cockpit-speed-control" aria-label="在线航速调节">
+                <div className="cockpit-speed-head">
+                  <span>目标航速</span>
+                  <div
+                    className="speed-ratio-chips"
+                    role="group"
+                    aria-label="在线航速比例"
+                  >
+                    {SPEED_RATIO_PRESETS.map((pct) => {
+                      const presetMps = speedFromRatio(pct, referenceSpeed);
+                      const active = Math.abs(liveSpeedMps - presetMps) < 0.015;
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          className={active ? "active" : ""}
+                          aria-pressed={active}
+                          onClick={() => setLiveSpeedMps(presetMps)}
+                        >
+                          {pct}%
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <label className="speed-number-field">
-                  <input
-                    aria-label="在线目标航速（m/s）"
-                    type="number"
-                    min={0.1}
-                    max={3.0}
-                    step={0.05}
-                    disabled={!s.navigation.change_speed}
-                    value={Number(liveSpeedMps.toFixed(2))}
-                    onChange={(e) => {
-                      const val = e.target.valueAsNumber;
-                      if (Number.isFinite(val) && val >= 0.05 && val <= 20) {
-                        setLiveSpeedMps(Math.round(val * 100) / 100);
-                      }
-                    }}
-                  />
-                  <span>m/s</span>
-                </label>
-                <button
-                  type="button"
-                  className="apply-speed-button"
-                  disabled={!s.navigation.change_speed}
-                  title={
-                    s.navigation.change_speed
-                      ? "立即向飞控下发 MAV_CMD_DO_CHANGE_SPEED (178)"
-                      : "仅在 AUTO / LOITER / RTL / SMART_RTL / GUIDED 模式下可在线调速"
-                  }
-                  onClick={() =>
-                    void send(
-                      {
-                        type: "set_speed",
-                        speed_mps: liveSpeedMps,
-                        confirmed: true,
-                      },
-                      `将无人船 ${s.telemetry.system_id} 当前运行航速调整为 ${liveSpeedMps.toFixed(2)} m/s（约 ${ratioFromSpeed(liveSpeedMps, referenceSpeed)}%）。`,
-                    )
-                  }
-                >
-                  应用航速
-                </button>
+                <div className="cockpit-speed-row">
+                  <label className="speed-number-field">
+                    <input
+                      aria-label="在线目标航速（m/s）"
+                      type="number"
+                      min={0.1}
+                      max={3.0}
+                      step={0.05}
+                      value={Number(liveSpeedMps.toFixed(2))}
+                      onChange={(e) => {
+                        const val = e.target.valueAsNumber;
+                        if (Number.isFinite(val) && val >= 0.05 && val <= 20) {
+                          setLiveSpeedMps(Math.round(val * 100) / 100);
+                        }
+                      }}
+                    />
+                    <span>m/s</span>
+                  </label>
+                  <button
+                    type="button"
+                    className="apply-speed-button"
+                    title="向飞控下发目标航速"
+                    onClick={() =>
+                      void send(
+                        {
+                          type: "set_speed",
+                          speed_mps: liveSpeedMps,
+                          confirmed: true,
+                        },
+                        `将无人船 ${s.telemetry.system_id} 当前运行航速调整为 ${liveSpeedMps.toFixed(2)} m/s（约 ${ratioFromSpeed(liveSpeedMps, referenceSpeed)}%）。`,
+                      )
+                    }
+                  >
+                    应用航速
+                  </button>
+                </div>
               </div>
-            </div>
-            {latest && (
-              <p
-                className={`flight-feedback ${latest.state === "unknown" ? "warning-text" : ""}`}
-              >
-                {latest.name}：{stateText[latest.state] ?? latest.state}
-                {latest.ack_result != null && (
-                  <small>
-                    {latest.command === 178
-                      ? `标准 ACK ${latest.ack_result}`
-                      : `标准 ACK ${latest.ack_result}；状态单独确认`}
-                  </small>
-                )}
-              </p>
             )}
           </section>
 
           <section className="ops-card">
-            <div className="section-heading">
+            <div className="section-heading cockpit-payload-head">
               <h2>采样载荷</h2>
+              <div
+                className="segmented cockpit-mode-tabs"
+                role="tablist"
+                aria-label="驾驶舱采样模式"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={payloadMode === "survey"}
+                  className={payloadMode === "survey" ? "active" : ""}
+                  onClick={() => setPayloadMode("survey")}
+                >
+                  走航
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={payloadMode === "point"}
+                  className={payloadMode === "point" ? "active" : ""}
+                  onClick={() => setPayloadMode("point")}
+                >
+                  点采
+                </button>
+              </div>
               <span
                 className={`payload-pill ${s.payload_online ? (status === 3 ? "danger" : [1, 2, 8, 14].includes(status ?? -1) ? "active" : "online") : ""}`}
               >
@@ -677,19 +860,11 @@ function Cockpit({
                   : "载荷离线"}
               </span>
             </div>
-            <div className="payload-overview">
-              <span className="muted">当前进度</span>
-              {status === 14 ? (
-                <span>
-                  连续走航 · 循环 <Reading s={s} name="USV_LOOP" digits={0} />
-                </span>
-              ) : (
-                <span>
-                  步骤 <Reading s={s} name="USV_STEP" digits={0} /> /{" "}
-                  <Reading s={s} name="USV_STOT" digits={0} />
-                </span>
-              )}
-            </div>
+            {livePayloadSummary && (
+              <div className="payload-live-strip" role="status">
+                <span>{livePayloadSummary}</span>
+              </div>
+            )}
             <dl className="telemetry-list compact-list payload-tiles">
               <div>
                 <dt>电压</dt>
@@ -709,14 +884,10 @@ function Cockpit({
               send={send}
               compact
               missionKind={activeKind}
+              modeTab={payloadMode}
+              onModeTabChange={setPayloadMode}
             />
           </section>
-          {s.requests.length > 0 && (
-            <section className="ops-card panel-request">
-              <h2>命令反馈</h2>
-              <RequestSummary record={s.requests.at(-1)} onOpen={onRequest} />
-            </section>
-          )}
         </aside>
       </div>
     </section>

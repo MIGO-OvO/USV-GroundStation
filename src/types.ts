@@ -258,6 +258,14 @@ export interface Snapshot {
   params: ParamSummary;
   diagnostics: Diagnostic[];
   rejected_frames: number;
+  underway_autostart?: {
+    request_id: string;
+    stage: string;
+    detail: string;
+    flight_id?: string | null;
+    started_ms: number;
+    stage_ms: number;
+  } | null;
 }
 export type Intent =
   | { type: "connect"; config: ConnectionConfig; target_system: number | null }

@@ -1,19 +1,8 @@
 import { Activity, Check, FlaskConical, Settings2 } from "lucide-react";
 import { array, object, unpack } from "./backend";
-import { field, number, statuses } from "./format";
+import { activeTaskRequest, field, number, preflightPhaseNames, statuses } from "./format";
 import type { Snapshot } from "./types";
 
-const phaseNames: Record<string, string> = {
-  checking: "检查设备",
-  homing: "泵组归零",
-  compensating: "管路补偿",
-  separating: "油相分离",
-  injection: "进样准备",
-  verifying: "检查分光信号",
-  complete: "准备完成",
-  idle: "待机",
-  cancelled: "已取消",
-};
 const pidModes = ["空闲", "运行 / 暂停", "完成", "异常"];
 const automationNames: Record<string, string> = {
   idle: "空闲",
@@ -90,18 +79,7 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
           : status === 9
             ? 3
             : -1;
-  const request = [...s.requests]
-    .reverse()
-    .find(
-      (r) =>
-        !r.retired &&
-        r.generation === s.telemetry.generation &&
-        r.clock_id === s.clock_id &&
-        ["accepted", "executing"].includes(r.state) &&
-        r.timeline.at(-1)?.clock_id === s.clock_id &&
-        s.now_ms - r.timeline.at(-1)!.at_ms <= 6000 &&
-        [31010, 31014, 31015].includes(r.command),
-    );
+  const request = activeTaskRequest(s);
   const phase = status === 8 ? request?.event?.preflight_phase : undefined;
   const drainState =
     request?.command === 31015 ? request?.event?.state : undefined;
@@ -130,7 +108,7 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
                   : isContinuousSurvey
                     ? "连续走航 · 持续循环"
                     : (statuses[status] ?? `状态 ${status}`)}
-          {phase && ` · ${phaseNames[phase] ?? phase}`}
+          {phase && ` · ${preflightPhaseNames[phase] ?? phase}`}
         </span>
       </div>
       <ol className="sampling-stages">
@@ -293,7 +271,7 @@ export function PumpDetails({
               <dt>准备阶段</dt>
               <dd>
                 {hasReport
-                  ? (phaseNames[String(automation.preflight_phase)] ??
+                  ? (preflightPhaseNames[String(automation.preflight_phase)] ??
                     text(automation.preflight_phase))
                   : "未更新"}
               </dd>

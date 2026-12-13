@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Play, Pause, Square, RefreshCw, Activity, RotateCcw } from "lucide-react";
 import type { MissionKind, Snapshot, Preferences, SendIntent } from "./types";
-import { field, number, commands, time } from "./format";
+import { activeTaskRequest, field, number, commands, time } from "./format";
 import { useRos } from "./backend";
 import SamplingConfiguration, {
   type useSamplingConfig,
@@ -192,51 +192,69 @@ export function PayloadControls({
   send,
   compact = false,
   missionKind,
+  modeTab: controlledModeTab,
+  onModeTabChange,
 }: {
   s: Snapshot;
   send: SendIntent;
   compact?: boolean;
   missionKind?: MissionKind;
+  modeTab?: "survey" | "point";
+  onModeTabChange?: (tab: "survey" | "point") => void;
 }) {
   const stat = s.payload_online ? field(s, "USV_STAT") : null;
   const spectroActive = s.payload_online && field(s, "USV_VLD") === 1;
-  const pointRunning = stat !== null && [1, 2, 8, 11].includes(stat);
-  const surveyRunning = stat === 14;
+  const activeReq = activeTaskRequest(s);
+  const surveyRunning =
+    stat === 14 || (stat === 8 && activeReq?.command === 31015);
+  const pointRunning =
+    stat !== null &&
+    ([1, 2, 11].includes(stat) ||
+      (stat === 8 && activeReq?.command !== 31015));
   const surveyFocused =
     surveyRunning || (!pointRunning && missionKind === "underway_survey");
-  const [modeTab, setModeTab] = useState<"survey" | "point">(() =>
-    surveyFocused ? "survey" : "point",
-  );
+  const [uncontrolledModeTab, setUncontrolledModeTab] = useState<
+    "survey" | "point"
+  >(() => (surveyFocused ? "survey" : "point"));
+  const modeTab = controlledModeTab ?? uncontrolledModeTab;
+  const setModeTab = onModeTabChange ?? setUncontrolledModeTab;
 
   useEffect(() => {
+    if (controlledModeTab !== undefined) return;
     if (surveyRunning) {
-      setModeTab("survey");
+      setUncontrolledModeTab("survey");
     } else if (pointRunning) {
-      setModeTab("point");
+      setUncontrolledModeTab("point");
     } else if (missionKind === "underway_survey") {
-      setModeTab("survey");
+      setUncontrolledModeTab("survey");
     } else if (missionKind === "waypoint_sampling") {
-      setModeTab("point");
+      setUncontrolledModeTab("point");
     }
-  }, [surveyRunning, pointRunning, missionKind]);
+  }, [controlledModeTab, surveyRunning, pointRunning, missionKind]);
+
+  function actionConfirmation(c: number) {
+    if (c === 31015) {
+      return `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（必要时自动启动分光并以稳定 10 秒信号设基线），完成后自动把当前位置设为 HOME 并切 AUTO 起航；任务完成并完成原地收尾后自动 RTL 返航。`;
+    }
+    if ([31010, 31014].includes(c)) {
+      return `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`;
+    }
+    return undefined;
+  }
 
   function renderActionButton(
     c: number,
     options?: {
       className?: string;
       icon?: "play" | "pause" | "square" | "calibrate";
+      label?: string;
     },
   ) {
     const action = s.actions.find((a) => a.command === c);
     const stop = [31011, 31016, 31019].includes(c);
     const iconType =
       options?.icon ?? (stop ? "square" : c === 31012 ? "pause" : "play");
-    const confirmationText =
-      c === 31015
-        ? `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。推荐先在原地启动走航并等待准备完成，再切 AUTO 起航；结束时将原地停船并完成当前循环与油相推送。`
-        : [31010, 31014].includes(c)
-          ? `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`
-          : undefined;
+    const buttonLabel = options?.label ?? commands[c];
     return (
       <button
         key={c}
@@ -253,7 +271,7 @@ export function PayloadControls({
               param2: 0,
               confirmed: true,
             },
-            confirmationText,
+            actionConfirmation(c),
           )
         }
       >
@@ -266,59 +284,102 @@ export function PayloadControls({
         ) : (
           <Play size={14} aria-hidden="true" />
         )}
-        <span>{commands[c]}</span>
+        <span>{buttonLabel}</span>
+      </button>
+    );
+  }
+
+  function renderSpectroToggle(onLabel: string, offLabel: string) {
+    const c = spectroActive ? 31019 : 31018;
+    const action = s.actions.find((a) => a.command === c);
+    return (
+      <button
+        type="button"
+        aria-pressed={spectroActive}
+        disabled={!action?.allowed}
+        title={action?.reason || commands[c]}
+        className={`spectro-toggle ${spectroActive ? "active" : ""}`}
+        onClick={() =>
+          void send({
+            type: "payload",
+            command: c,
+            param1: 0,
+            param2: 0,
+            confirmed: true,
+          })
+        }
+      >
+        <span
+          className={`status-dot ${spectroActive ? "online" : ""}`}
+          aria-hidden="true"
+        />
+        <span>{spectroActive ? onLabel : offLabel}</span>
       </button>
     );
   }
 
   if (compact) {
-    const compactGroups = surveyFocused
-      ? [
-          [31018, 31017, 31015],
-          [31016, 31011, 31019],
-        ]
-      : [
-          [31018, 31017, 31010],
-          [31015, 31016],
-          [31011, 31019],
-        ];
     return (
-      <div className="payload-controls">
-        {compactGroups.map((group, i) => (
-          <div className="control-group" key={i}>
-            <div className="button-row wrap">
-              {group.map((c) => {
-                const stop = [31011, 31016, 31019].includes(c);
-                const primaryStart =
-                  c === 31010 || (c === 31015 && surveyFocused);
-                return renderActionButton(c, {
-                  className: stop
-                    ? "danger-outline"
-                    : primaryStart
-                      ? "primary"
-                      : "",
-                });
+      <div className="payload-controls payload-controls-compact">
+        <div className="payload-action-grid">
+          {renderSpectroToggle("分光：开", "分光：关")}
+          {renderActionButton(31017, { label: "设基线" })}
+        </div>
+        {modeTab === "survey" ? (
+          surveyRunning ? (
+            renderActionButton(31016, { className: "stop-soft payload-cta" })
+          ) : (
+            <div className="payload-primary-split">
+              {renderActionButton(31014, {
+                className: "payload-prep-btn",
+                icon: "calibrate",
+                label: "泵组归零",
               })}
+              {renderActionButton(31015, { className: "primary payload-cta" })}
             </div>
+          )
+        ) : pointRunning ? (
+          stat === 11 ? (
+            renderActionButton(31013, { className: "primary payload-cta" })
+          ) : (
+            renderActionButton(31012, { className: "stop-soft payload-cta" })
+          )
+        ) : (
+          <div className="payload-primary-split">
+            {renderActionButton(31014, {
+              className: "payload-prep-btn",
+              icon: "calibrate",
+              label: "泵组归零",
+            })}
+            {renderActionButton(31010, { className: "primary payload-cta" })}
           </div>
-        ))}
+        )}
+        {renderActionButton(31011, {
+          className: "danger-outline payload-full-btn",
+          label: "载荷全停",
+        })}
       </div>
     );
   }
 
   return (
     <div className="payload-controls payload-controls-structured">
-      <section className="payload-section" aria-label="分光准备">
+      <section className="payload-section" aria-label="分光与预准备">
         <div className="control-group-head">
-          <h3>分光准备</h3>
-          {spectroActive && <span className="control-live-badge">采集中</span>}
+          <h3>分光与预准备</h3>
+          {stat === 4 ? (
+            <span className="control-live-badge">归零中</span>
+          ) : spectroActive ? (
+            <span className="control-live-badge">采集中</span>
+          ) : null}
         </div>
         <div className="payload-action-grid">
-          {renderActionButton(31018, { className: "" })}
+          {renderSpectroToggle("分光采集：开", "分光采集：关")}
           {renderActionButton(31017, { className: "" })}
         </div>
-        {renderActionButton(31019, {
-          className: "danger-outline payload-full-btn",
+        {renderActionButton(31014, {
+          className: "payload-full-btn",
+          icon: "calibrate",
         })}
       </section>
 
@@ -357,9 +418,6 @@ export function PayloadControls({
             role="tabpanel"
             aria-label="连续走航作业"
           >
-            <p className="payload-mode-desc">
-              推荐先原地启动走航完成预准备再切 AUTO；停止走航将原地切 LOITER、完成当前循环并仅运行油相泵推送尾部液滴，急停请按停止采样及输出。
-            </p>
             {pointRunning && (
               <p className="payload-mode-notice" role="status">
                 当前正在执行点采样，请先停止后再启动走航。
@@ -371,7 +429,7 @@ export function PayloadControls({
                 : "primary payload-cta",
             })}
             {renderActionButton(31016, {
-              className: "danger-outline payload-full-btn",
+              className: "stop-soft payload-full-btn",
             })}
           </div>
         ) : (
@@ -380,9 +438,6 @@ export function PayloadControls({
             role="tabpanel"
             aria-label="定点单采作业"
           >
-            <p className="payload-mode-desc">
-              单点完整进样与检测流程，支持运行中暂停与恢复。
-            </p>
             {surveyRunning && (
               <p className="payload-mode-notice" role="status">
                 当前正在执行连续走航，请先停止走航后再发起点采样。
@@ -399,22 +454,14 @@ export function PayloadControls({
 
       <section
         className="payload-section payload-safety-section"
-        aria-label="安全与维护"
+        aria-label="紧急停止"
       >
         <div className="control-group-head">
-          <h3>安全与维护</h3>
-          {stat === 4 && <span className="control-live-badge">校准中</span>}
+          <h3>紧急停止</h3>
         </div>
         {renderActionButton(31011, {
           className: "danger-outline payload-full-btn",
         })}
-        <div className="payload-maintenance-row">
-          <span className="muted">设备维护</span>
-          {renderActionButton(31014, {
-            className: "payload-maintenance-btn",
-            icon: "calibrate",
-          })}
-        </div>
       </section>
     </div>
   );

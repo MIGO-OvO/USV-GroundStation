@@ -407,6 +407,9 @@ small {
 .status-dot.online {
   background: var(--success);
 }
+.status-dot.warning {
+  background: var(--warning);
+}
 .payload-link {
   font-size: 12px;
   color: var(--muted);
@@ -719,10 +722,11 @@ small {
 }
 .cockpit-plan {
   display: inline-flex;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--info);
-  min-height: 28px;
-  padding: 2px 6px;
+  min-height: 24px;
+  padding: 2px 5px;
+  gap: 3px;
 }
 .cockpit-map {
   display: flex;
@@ -940,88 +944,146 @@ small {
   padding: 0 2px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 .operations-panel section {
-  padding: 14px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
 }
 .operations-panel h2 {
-  margin-bottom: 10px;
-  font-size: 14px;
+  margin-bottom: 6px;
+  font-size: 13px;
 }
 .operations-panel .section-heading {
-  margin-bottom: 10px;
+  margin-bottom: 7px;
+  gap: 6px;
 }
 .operations-panel .section-heading h2 {
   margin-bottom: 0;
 }
-.mode-label {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 3px 7px;
-  background: var(--panel-alt);
-  color: var(--muted);
-  border-radius: 4px;
-}
-.arm-row {
+.cockpit-alert-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--panel-alt);
-  margin-bottom: 10px;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line));
+  background: var(--danger-soft);
+  color: var(--danger);
   font-size: 12px;
 }
-.arm-row.armed {
-  background: var(--warning-soft);
+.cockpit-alert-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
 }
-.arm-status-meta {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-}
-.arm-row button {
-  min-width: 68px;
-  min-height: 32px;
-  padding: 5px 12px;
-}
-.mode-buttons {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px;
-}
-.mode-buttons button {
-  font-size: 12px;
-  padding: 7px 6px;
-}
-.mode-buttons button.mode-active {
-  background: var(--info-soft);
-  border-color: var(--info);
-  color: var(--info);
-  font-weight: 600;
-}
-.mode-buttons button.mode-rtl:not(:disabled) {
-  border-color: color-mix(in srgb, var(--warning) 40%, var(--line));
-}
-.ops-hint {
-  margin-top: 8px;
-}
-.flight-feedback {
-  margin: 10px 0 0;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  line-height: 1.5;
-}
-.flight-feedback small {
-  display: block;
+.cockpit-alert-strip .text-button {
+  min-height: 22px;
+  padding: 1px 6px;
   font-size: 11px;
+  color: var(--danger);
+}
+.cockpit-alert-strip .icon-button {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 3px;
+  color: var(--danger);
+}
+.cockpit-card-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.nav-card-head {
+  flex-wrap: nowrap;
+}
+.arm-inline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 3px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-alt);
+  font-size: 11px;
+  color: var(--muted);
+}
+.arm-inline-pill.armed {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 40%, var(--line));
+  color: var(--warning);
+}
+.arm-toggle-btn {
+  min-height: 24px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--panel);
+  color: var(--text);
+  border-color: var(--line);
+}
+.arm-toggle-btn.armed {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.mode-segmented {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-alt);
+}
+.mode-segmented button {
+  flex-direction: column;
+  gap: 1px;
+  min-height: 40px;
+  padding: 4px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+}
+.mode-segmented button:hover:not(:disabled):not(.mode-active) {
+  background: color-mix(in srgb, var(--panel) 75%, transparent);
+  border-color: var(--line);
+}
+.mode-code {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+}
+.mode-zh {
+  font-size: 10px;
+  color: var(--muted);
+  line-height: 1.1;
+}
+.mode-segmented button.mode-active,
+.mode-segmented button.mode-active:disabled {
+  opacity: 1;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+.mode-segmented button.mode-active .mode-zh,
+.mode-segmented button.mode-active:disabled .mode-zh {
+  color: color-mix(in srgb, var(--on-accent) 76%, transparent);
+}
+.mode-segmented button.mode-rtl:not(.mode-active):not(:disabled) {
+  border-bottom: 2px solid color-mix(in srgb, var(--warning) 55%, transparent);
 }
 .telemetry-list {
   display: flex;
@@ -1155,62 +1217,83 @@ small {
   color: var(--danger);
 }
 .compact-list {
-  margin: 10px 0 12px;
-  gap: 8px;
+  margin: 8px 0 9px;
+  gap: 6px;
 }
 .payload-tiles {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  gap: 7px;
 }
 .payload-tiles > div {
   flex-direction: column;
-  padding: 8px 10px;
+  padding: 6px 9px;
   border-radius: 6px;
   background: var(--panel-alt);
-  gap: 4px;
+  gap: 2px;
 }
 .payload-tiles dd {
   text-align: left;
   font-weight: 600;
+  font-size: 12.5px;
 }
-.payload-overview {
+.cockpit-payload-head {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cockpit-mode-tabs {
+  margin-left: auto;
+  padding: 2px;
+}
+.cockpit-mode-tabs button {
+  min-height: 22px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+.payload-live-strip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
-  gap: 8px;
-  margin-top: 2px;
-}
-.payload-overview strong {
-  font-size: 14px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--info) 30%, var(--line));
+  background: var(--info-soft);
+  color: var(--info);
+  font-size: 11px;
   font-weight: 500;
-}
-.payload-overview > span {
-  color: var(--muted);
 }
 .payload-controls {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 8px;
 }
-.control-group h3 {
-  margin-bottom: 9px;
-  color: var(--muted);
+.payload-controls-compact button {
   font-size: 12px;
+  min-height: 32px;
+  padding: 5px 8px;
 }
-.operations-panel .control-group .button-row {
+.payload-primary-split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.35fr);
   gap: 7px;
 }
-.operations-panel .control-group button {
-  font-size: 11px;
-  padding: 7px 4px;
-  min-height: 32px;
+.payload-primary-split button {
+  min-height: 36px;
 }
-.operations-panel .control-group:first-child button:last-child {
-  grid-column: 1/-1;
+.spectro-toggle.active {
+  background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success) 38%, var(--line));
+  color: var(--success);
+  font-weight: 600;
+}
+.stop-soft {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--line));
+  background: var(--warning-soft);
+}
+.stop-soft:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warning) 18%, var(--panel));
+  border-color: var(--warning);
 }
 .request-summary {
   display: flex;
@@ -2351,18 +2434,19 @@ pre {
     min-height: 62px;
   }
   .cockpit-body {
-    grid-template-columns: minmax(0, 1fr) 276px;
-    gap: 14px;
-    padding: 10px 18px 14px;
+    grid-template-columns: minmax(0, 1fr) 292px;
+    gap: 12px;
+    padding: 8px 16px 10px;
   }
   .cockpit-hud {
     grid-template-columns: minmax(0, 1.35fr) minmax(225px, 1fr);
   }
   .operations-panel {
     padding: 0;
+    gap: 7px;
   }
   .operations-panel section {
-    padding: 12px;
+    padding: 9px 11px;
   }
   .metric {
     padding: 9px 10px;
@@ -2644,7 +2728,7 @@ pre {
     gap: 12px;
     padding: 0;
   }
-  .operations-panel .panel-request,
+  .operations-panel .cockpit-alert-strip,
   .operations-panel .cockpit-mission-card,
   .operations-panel .survey-complete-strip {
     grid-column: 1/-1;
@@ -3044,12 +3128,12 @@ pre {
 }
 .preflight-checklist {
   list-style: none;
-  margin: 10px 0 0;
-  padding: 10px 0 0;
+  margin: 7px 0 0;
+  padding: 7px 0 0;
   border-top: 1px solid var(--line);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
   font-size: 11px;
 }
 .preflight-checklist li {
@@ -3058,7 +3142,7 @@ pre {
   justify-content: space-between;
   gap: 4px;
   min-width: 0;
-  padding: 5px 6px;
+  padding: 4px 6px;
   border-radius: 6px;
   border: 1px solid var(--line);
   background: var(--panel-alt);
@@ -3080,7 +3164,21 @@ pre {
   border-color: color-mix(in srgb, var(--success) 30%, var(--line));
   background: color-mix(in srgb, var(--success) 7%, var(--panel));
 }
+.preflight-checklist li.active {
+  color: var(--info);
+  border-color: color-mix(in srgb, var(--info) 35%, var(--line));
+  background: var(--info-soft);
+}
 .preflight-checklist li.pending {
+  color: var(--muted);
+}
+.preflight-checklist li.preflight-wide {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+}
+.preflight-detail {
+  flex-basis: 100%;
+  font-size: 10px;
   color: var(--muted);
 }
 .preflight-checklist .text-button {
@@ -3265,8 +3363,8 @@ pre {
   font-size: 11px;
 }
 .cockpit-speed-control {
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 8px;
+  padding-top: 8px;
   border-top: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -3274,17 +3372,17 @@ pre {
 }
 .cockpit-speed-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 6px;
   flex-wrap: wrap;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
 }
-.cockpit-speed-head small {
-  font-weight: 400;
+.cockpit-speed-head .speed-ratio-chips button {
+  min-height: 24px;
+  padding: 1px 6px;
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 .cockpit-speed-row {
   display: flex;
@@ -3293,8 +3391,8 @@ pre {
   flex-wrap: wrap;
 }
 .apply-speed-button {
-  min-height: 30px;
-  padding: 4px 10px;
+  min-height: 28px;
+  padding: 3px 10px;
   font-size: 12px;
   margin-left: auto;
 }

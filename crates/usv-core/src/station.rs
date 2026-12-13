@@ -8,6 +8,7 @@ use crate::{
     ros_radio,
     telemetry::Telemetry,
     transport::{ConnectionConfig, SavedConnection, Transport},
+    underway::UnderwayAutostart,
     wire::{self, WireMessage, standard::*},
 };
 use mavlink::{MavHeader, Message};
@@ -143,6 +144,7 @@ pub struct Snapshot {
     pub params: ParamSummary,
     pub diagnostics: Vec<Diagnostic>,
     pub rejected_frames: u64,
+    pub underway_autostart: Option<UnderwayAutostart>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +203,8 @@ pub struct Engine {
     last_payload_read: Option<u64>,
     payload_link_recovery_requested: bool,
     payload_read_cursor: usize,
+    pub(crate) underway: Option<UnderwayAutostart>,
+    pub(crate) underway_retry_since: Option<u64>,
 }
 impl Engine {
     pub fn new(directory: &Path) -> Self {
@@ -287,6 +291,8 @@ impl Engine {
             last_payload_read: None,
             payload_link_recovery_requested: false,
             payload_read_cursor: 0,
+            underway: None,
+            underway_retry_since: None,
         };
         if let Some(store) = &engine.store {
             for key in ["ros_radio_inflight", "ros_outputs_unknown"] {
@@ -310,7 +316,7 @@ impl Engine {
         clippy::too_many_arguments,
         reason = "One boundary logger records fixed MAVLink identity fields"
     )]
-    fn log(
+    pub(crate) fn log(
         &mut self,
         now: u64,
         kind: &str,
@@ -477,7 +483,7 @@ impl Engine {
         {
             return Err("已有载荷任务，先停止或等待任务结束".into());
         }
-        if matches!(c, 31010 | 31015) {
+        if c == 31010 {
             if self.telemetry.get("USV_VLD", now) != Some(1.0)
                 || self.telemetry.get("USV_BSET", now) != Some(1.0)
                 || self.telemetry.get("USV_VOLT", now).is_none()
@@ -491,6 +497,14 @@ impl Engine {
             {
                 return Err("等待载荷回到可采样状态".into());
             }
+        }
+        if c == 31015
+            && !self
+                .telemetry
+                .get("USV_STAT", now)
+                .is_some_and(|s| [0.0, 3.0, 9.0, 12.0, 13.0].contains(&s))
+        {
+            return Err("等待载荷回到可采样状态".into());
         }
         if c == 31014
             && ["PUMP_X", "PUMP_Y", "PUMP_Z", "PUMP_A"]
@@ -518,7 +532,7 @@ impl Engine {
         }
         Ok(())
     }
-    fn nav_gate(&self, mode: Option<u32>, armed: bool, now: u64) -> Result<()> {
+    pub(crate) fn nav_gate(&self, mode: Option<u32>, armed: bool, now: u64) -> Result<()> {
         if !self.telemetry.connected(now) {
             return Err("等待飞控心跳".into());
         }
@@ -561,7 +575,7 @@ impl Engine {
         }
         Ok(())
     }
-    fn auto_gate(&self, now: u64) -> Result<()> {
+    pub(crate) fn auto_gate(&self, now: u64) -> Result<()> {
         self.nav_gate(Some(10), true, now)?;
         if self.mission.busy() {
             return Err("等待任务传输完成".into());
@@ -575,20 +589,28 @@ impl Engine {
             .draft
             .as_ref()
             .is_some_and(|draft| draft.waypoints.iter().any(|waypoint| waypoint.sample));
-        if planned_sampling
-            || is_underway
+        if is_underway {
+            if !mission.verified {
+                return Err("先回读飞控中的走航航线".into());
+            }
+            if !self.telemetry.payload_online(now) {
+                return Err("等待载荷遥测".into());
+            }
+            let stat = self.telemetry.get("USV_STAT", now);
+            if stat == Some(8.0) {
+                return Err("等待走航预准备完成后再启动 AUTO".into());
+            }
+            if stat != Some(14.0) {
+                return Err("先点击开始走航，等待载荷进入走航采集".into());
+            }
+        } else if planned_sampling
             || mission
                 .items
                 .iter()
                 .any(|item| item.command == 42702 && item.params[0] == 1.0)
         {
             if !mission.verified {
-                return Err(if is_underway {
-                    "先回读飞控中的走航航线"
-                } else {
-                    "先回读飞控中的采样航线"
-                }
-                .into());
+                return Err("先回读飞控中的采样航线".into());
             }
             if !self.telemetry.payload_online(now) {
                 return Err("等待载荷遥测".into());
@@ -600,14 +622,7 @@ impl Engine {
                 return Err("先启动分光并设置基线".into());
             }
             let stat = self.telemetry.get("USV_STAT", now);
-            if is_underway && stat == Some(8.0) {
-                return Err("等待走航预准备完成后再启动 AUTO".into());
-            }
-            let allowed_stats: &[f64] = if is_underway {
-                &[0.0, 6.0, 9.0, 13.0, 14.0]
-            } else {
-                &[0.0, 6.0, 9.0, 13.0]
-            };
+            let allowed_stats: &[f64] = &[0.0, 6.0, 9.0, 13.0];
             if !stat.is_some_and(|status| allowed_stats.contains(&status)) {
                 return Err("等待载荷空闲".into());
             }
@@ -804,7 +819,7 @@ impl Engine {
         self.persist();
         Ok(id)
     }
-    fn create_flight(
+    pub(crate) fn create_flight(
         &mut self,
         command: u16,
         params: [f32; 7],
@@ -909,6 +924,7 @@ impl Engine {
                 Ok(json!({"connecting":true}))
             }
             Intent::Disconnect => {
+                self.cancel_underway("操作员断开连接，自动起航/返航已取消", now);
                 self.lose_link(now, "操作员断开连接");
                 self.params.reset();
                 self.config = None;
@@ -931,8 +947,14 @@ impl Engine {
                 if !confirmed {
                     return Err("操作员尚未确认载荷操作".into());
                 }
-                self.create_payload(command, [param1, param2], now)
-                    .map(|id| json!({"request_id":id}))
+                if matches!(command, 31011 | 31016) {
+                    self.cancel_underway("操作员停止走航，自动起航/返航已取消", now);
+                }
+                let id = self.create_payload(command, [param1, param2], now)?;
+                if command == 31015 {
+                    self.start_underway_autostart(id.clone(), now);
+                }
+                Ok(json!({"request_id":id}))
             }
             Intent::Arm { armed, confirmed } => {
                 if !confirmed {
@@ -956,6 +978,9 @@ impl Engine {
                 if ![0, 4, 5, 10, 11, 12].contains(&mode) {
                     return Err("此 ArduRover 模式未开放".into());
                 }
+                if mode != 10 {
+                    self.cancel_underway("操作员手动切换模式，自动起航/返航已取消", now);
+                }
                 if mode == 10 {
                     self.auto_gate(now)?;
                 } else {
@@ -975,6 +1000,7 @@ impl Engine {
                 if !confirmed {
                     return Err("操作员尚未确认急停".into());
                 }
+                self.cancel_underway("操作员急停，自动起航/返航已取消", now);
                 self.nav_gate(None, false, now)?;
                 self.safety = SafetyState {
                     emergency_latched: true,
@@ -1036,6 +1062,7 @@ impl Engine {
                     SENDER,
                     now,
                 )?;
+                self.cancel_underway("重新上传任务，原走航自动起航/返航已取消", now);
                 for m in messages {
                     self.enqueue(m, Tag::Mission, now, false)?;
                 }
@@ -1057,6 +1084,7 @@ impl Engine {
                 if !confirmed {
                     return Err("操作员尚未确认停止任务".into());
                 }
+                self.cancel_underway("操作员停止任务，自动起航/返航已取消", now);
                 self.nav_gate(Some(4), false, now)?;
                 self.mission.abort("操作员停止任务传输");
                 self.queue.retain(|p| p.offset > 0 || p.tag != Tag::Mission);
@@ -1471,6 +1499,7 @@ impl Engine {
             }
         }
         self.sync(now);
+        self.drive_underway(now);
     }
     fn apply_stop(&mut self, id: &str, command: u16, now: u64) {
         if !payload::safety_command(command) {
@@ -1610,6 +1639,7 @@ impl Engine {
         }
     }
     pub fn lose_link(&mut self, now: u64, reason: &str) {
+        self.cancel_underway("链路中断，自动起航/返航已取消", now);
         self.ros_radio.disconnected();
         self.finish_ros_radio(now);
         self.transport = None;
@@ -1800,6 +1830,7 @@ impl Engine {
                 }
         });
         self.sync(now);
+        self.drive_underway(now);
     }
     fn network(&mut self, now: u64) {
         if self.transport.is_none() && self.config.is_some() && now >= self.reconnect_at {
@@ -2060,6 +2091,7 @@ impl Engine {
                 .cloned()
                 .collect(),
             rejected_frames: self.decoder.rejected,
+            underway_autostart: self.underway.clone(),
         }
     }
 }

@@ -13,6 +13,7 @@ pub mod serial;
 pub mod station;
 pub mod telemetry;
 pub mod transport;
+pub mod underway;
 pub mod wire;
 pub use mavlink_core::utils;
 

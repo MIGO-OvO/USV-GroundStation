@@ -380,11 +380,11 @@ it("surfaces underway survey controls, readiness checklist, and LOITER warning i
   expect(screen.getByRole("list", { name: "走航与采样就绪检查" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "停止走航" })).toBeEnabled();
 
-  fireEvent.click(screen.getByRole("button", { name: "LOITER 定点驻留" }));
+  fireEvent.click(screen.getByRole("button", { name: "LOITER 定点" }));
   expect(screen.getByRole("dialog")).toHaveTextContent("同步结束自动走航并关闭任务级连续进样泵");
 });
 
-it("confirms and dispatches Cockpit live SetSpeed (178) when allowed and disables it when blocked", async () => {
+it("shows Cockpit live SetSpeed (178) only when allowed and hides it otherwise", async () => {
   mock.snapshot.link = "connected";
   mock.snapshot.telemetry.system_id = 1;
   mock.snapshot.navigation.change_speed = false;
@@ -392,7 +392,7 @@ it("confirms and dispatches Cockpit live SetSpeed (178) when allowed and disable
     this.setAttribute("open", "");
   };
   const { rerender } = render(<App />);
-  expect(screen.getByRole("button", { name: "应用航速" })).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "应用航速" })).toBeNull();
 
   mock.snapshot.navigation.change_speed = true;
   rerender(<App />);
@@ -409,6 +409,190 @@ it("confirms and dispatches Cockpit live SetSpeed (178) when allowed and disable
     speed_mps: 0.84,
     confirmed: true,
   });
+});
+
+it("isolates Cockpit survey vs point payload tabs and reduces stop clutter", () => {
+  localStorage.setItem(
+    "usv.mission",
+    JSON.stringify({
+      version: 1,
+      name: "定点测试",
+      kind: "waypoint_sampling",
+      waypoints: [
+        { lat: 25.314, lon: 110.412, altitude: 0, sample: true, timeout_s: 300 },
+      ],
+    }),
+  );
+  mock.snapshot.link = "connected";
+  mock.snapshot.payload_online = true;
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.actions = mock.snapshot.actions.map((a) => ({ ...a, allowed: true }));
+
+  render(<App />);
+  const payloadSection = screen.getByRole("heading", { name: "采样载荷" }).closest("section")!;
+  expect(within(payloadSection).getByRole("tab", { name: "点采" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(within(payloadSection).getByRole("button", { name: "点采样" })).toBeInTheDocument();
+  expect(within(payloadSection).getByRole("button", { name: "泵组归零" })).toBeInTheDocument();
+  expect(within(payloadSection).getByRole("button", { name: "载荷全停" })).toBeInTheDocument();
+  expect(within(payloadSection).queryByRole("button", { name: "启动走航" })).toBeNull();
+  expect(within(payloadSection).queryByRole("button", { name: "停止走航" })).toBeNull();
+  expect(within(payloadSection).queryByRole("button", { name: "停止分光采集" })).toBeNull();
+
+  fireEvent.click(within(payloadSection).getByRole("tab", { name: "走航" }));
+  expect(within(payloadSection).getByRole("button", { name: "启动走航" })).toBeInTheDocument();
+  expect(within(payloadSection).queryByRole("button", { name: "点采样" })).toBeNull();
+});
+
+it("hides routine ACK/feedback cards in Cockpit and shows dismissible alert only on errors", () => {
+  mock.snapshot.link = "connected";
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.flight_requests = [
+    {
+      id: "f1",
+      command: 176,
+      name: "MANUAL",
+      state: "confirmed",
+      created_ms: 100,
+      sent_ms: 110,
+      ack_result: 0,
+      desired_field: "mode",
+      desired_value: 0,
+      baseline_seq: 1,
+    },
+  ];
+  mock.snapshot.requests = [
+    {
+      id: "r-ok",
+      target_system: 1,
+      sender_system: 254,
+      sender_component: 190,
+      session: 1,
+      request: 1,
+      command: 31017,
+      params: [0, 0],
+      created_unix_ms: 1000,
+      clock_id: "clock-a",
+      created_ms: 10,
+      last_send_ms: 20,
+      attempts: 1,
+      retry_allowed: false,
+      generation: 1,
+      state: "succeeded",
+      receipt: true,
+      seq: 2,
+      retired: true,
+      observed_running: false,
+      end_status_seq: null,
+      stop_targets: [],
+      cleanup_failed: false,
+      event: null,
+      timeline: [],
+    },
+  ];
+
+  const { rerender } = render(<App />);
+  expect(screen.queryByRole("heading", { name: "命令反馈" })).toBeNull();
+  expect(screen.queryByText(/标准 ACK/)).toBeNull();
+  expect(screen.queryByText(/状态已确认/)).toBeNull();
+
+  mock.snapshot.requests.push({
+    ...mock.snapshot.requests[0],
+    id: "r-fail",
+    command: 31015,
+    state: "failed",
+  });
+  rerender(<App />);
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("启动走航：失败");
+  fireEvent.click(within(alert).getByRole("button", { name: "关闭异常提示" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("provides direct preflight shortcut in Cockpit checklist and displays active phase", () => {
+  localStorage.setItem(
+    "usv.mission",
+    JSON.stringify({
+      version: 1,
+      name: "东湖走航",
+      kind: "underway_survey",
+      waypoints: [
+        { lat: 25.314, lon: 110.412, altitude: 0, sample: false, timeout_s: 1800 },
+      ],
+    }),
+  );
+  mock.snapshot.link = "connected";
+  mock.snapshot.payload_online = true;
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.actions = mock.snapshot.actions.map((a) =>
+    a.command === 31015 ? { ...a, allowed: true } : a,
+  );
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+
+  const { rerender } = render(<App />);
+  const checklist = screen.getByRole("list", { name: "走航与采样就绪检查" });
+  expect(within(checklist).getByText("走航预准备")).toBeInTheDocument();
+  fireEvent.click(within(checklist).getByRole("button", { name: "开始走航" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("31015");
+
+  mock.snapshot.telemetry.fields.USV_STAT = {
+    value: 8,
+    received_ms: 0,
+    sequence: 1,
+    source_component: 191,
+  };
+  mock.snapshot.requests = [
+    {
+      id: "r-pre",
+      target_system: 1,
+      sender_system: 254,
+      sender_component: 190,
+      session: 1,
+      request: 2,
+      command: 31015,
+      params: [0, 0],
+      created_unix_ms: 1000,
+      clock_id: mock.snapshot.clock_id,
+      created_ms: 0,
+      last_send_ms: 0,
+      attempts: 1,
+      retry_allowed: false,
+      generation: mock.snapshot.telemetry.generation,
+      state: "executing",
+      receipt: true,
+      seq: 3,
+      retired: false,
+      observed_running: true,
+      end_status_seq: null,
+      stop_targets: [],
+      cleanup_failed: false,
+      event: {
+        v: 1,
+        session: 1,
+        request: 2,
+        seq: 3,
+        command: 31015,
+        sender_system: 1,
+        sender_component: 191,
+        tcp_session: 1,
+        phase: "preparing",
+        outcome: "",
+        reason: "",
+        attempt_id: "att-1",
+        preflight_phase: "homing",
+        cleanup_failed: false,
+      },
+      timeline: [
+        { at_ms: 0, clock_id: mock.snapshot.clock_id, name: "executing", detail: "" },
+      ],
+    },
+  ];
+  rerender(<App />);
+  expect(within(checklist).getByText("预准备 · 泵组归零")).toBeInTheDocument();
 });
 
 it("structures Sampling payload controls by active mission kind and separates point vs survey flows", () => {
@@ -432,6 +616,7 @@ it("structures Sampling payload controls by active mission kind and separates po
   fireEvent.click(screen.getByRole("button", { name: /^采样$/ }));
 
   expect(screen.getByRole("tab", { name: "连续走航" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("button", { name: "分光采集：关" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "启动走航" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "停止走航" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "停止采样及输出" })).toBeInTheDocument();

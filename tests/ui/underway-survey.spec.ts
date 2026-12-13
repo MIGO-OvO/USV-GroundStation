@@ -101,9 +101,25 @@ test("underway survey polygon planning and cockpit execution loop", async ({
       const rects = items.map((el) => el.getBoundingClientRect());
       const rows = new Set(rects.map((r) => Math.round(r.y / 4) * 4));
       const cols = new Set(rects.map((r) => Math.round(r.x / 4) * 4));
-      return { count: rects.length, rows: rows.size, cols: cols.size };
+      const preflightLabel = items[4]?.querySelector(".preflight-label");
+      const truncated = preflightLabel
+        ? preflightLabel.scrollWidth > preflightLabel.clientWidth + 1
+        : true;
+      return {
+        count: rects.length,
+        rows: rows.size,
+        cols: cols.size,
+        truncated,
+      };
     });
-  expect(checklistLayout).toEqual({ count: 4, rows: 2, cols: 2 });
+  expect(checklistLayout).toEqual({
+    count: 5,
+    rows: 3,
+    cols: 2,
+    truncated: false,
+  });
+  await expect(page.getByText("走航预准备")).toBeVisible();
+  await expect(page.getByRole("button", { name: "开始走航" })).toBeVisible();
   await page.screenshot({
     path: ".impeccable/review/cockpit-underway-1280.png",
     fullPage: true,

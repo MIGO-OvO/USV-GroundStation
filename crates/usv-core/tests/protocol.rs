@@ -6,6 +6,7 @@ use usv_core::{
     station::{Engine, Intent},
     telemetry::{HEARTBEAT_TTL_MS, PAYLOAD_FIELDS, Telemetry},
     transport::{ConnectionConfig, SavedConnection},
+    underway::UnderwayStage,
     wire::{self, WireMessage, commands, standard::*},
 };
 
@@ -791,11 +792,11 @@ fn underway_survey_auto_requires_verified_route_and_ready_payload() {
     assert!(e.intent(auto(), 100).is_err());
 
     e.mission.snapshot.verified = true;
-    assert!(e.intent(auto(), 100).is_err());
-
-    e.telemetry.put("USV_ADS", 3.0, 100, 191);
-    assert!(e.snapshot(100).navigation.auto);
-    assert!(e.intent(auto(), 100).is_ok());
+    assert!(!e.snapshot(100).navigation.auto);
+    assert_eq!(
+        e.intent(auto(), 100).unwrap_err(),
+        "先点击开始走航，等待载荷进入走航采集"
+    );
 
     e.telemetry.put("USV_STAT", 8.0, 100, 191);
     assert!(!e.snapshot(100).navigation.auto);
@@ -808,6 +809,254 @@ fn underway_survey_auto_requires_verified_route_and_ready_payload() {
     e.flight.clear();
     assert!(e.snapshot(100).navigation.auto);
     assert!(e.intent(auto(), 100).is_ok());
+}
+
+fn setup_underway_engine(dir: &std::path::Path, armed: f64, mode: f64) -> Engine {
+    let mut e = Engine::new(dir);
+    e.ingest(header(1), heartbeat(1), 100);
+    e.ingest(header(191), heartbeat(191), 100);
+    for (name, value) in [("USV_PROTO", 1.0), ("USV_STAT", 0.0)] {
+        e.telemetry.put(name, value, 100, 191);
+    }
+    for (name, value) in [
+        ("gps_fix", 3.0),
+        ("latitude", 25.3),
+        ("longitude", 110.4),
+        ("armed", armed),
+        ("mode", mode),
+    ] {
+        e.telemetry.put(name, value, 100, 1);
+    }
+    e.mission.snapshot.draft = Some(usv_core::mission::MissionDraft {
+        version: 1,
+        name: Some("走航区域".into()),
+        kind: Some(usv_core::mission::MissionKind::UnderwaySurvey),
+        speed_mps: None,
+        waypoints: vec![usv_core::mission::Waypoint {
+            lat: 25.31,
+            lon: 110.41,
+            altitude: 0.0,
+            sample: false,
+            timeout_s: 1800,
+            speed_mps: None,
+        }],
+    });
+    e.mission.snapshot.verified = true;
+    e
+}
+
+fn ingest_event_with_reason(
+    e: &mut Engine,
+    id: &str,
+    phase: &str,
+    outcome: &str,
+    reason: &str,
+    seq: u32,
+    now: u64,
+) {
+    let r = e.records.iter().find(|r| r.id == id).unwrap();
+    let mut ev = event();
+    ev.command = r.command;
+    ev.request = r.request;
+    ev.session = r.session;
+    ev.seq = seq;
+    ev.phase = phase.into();
+    ev.outcome = outcome.into();
+    ev.reason = reason.into();
+    if phase == "terminal" {
+        ev.attempt_id = "12345678123456781234567812345678".into();
+    }
+    let text = format!("USVE1:{}", serde_json::to_string(&ev).unwrap());
+    let mut chunks: Vec<_> = text.as_bytes().chunks(50).map(|c| c.to_vec()).collect();
+    if text.len() % 50 == 0 {
+        chunks.push(vec![]);
+    }
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let mut data = [0u8; 50];
+        data[..chunk.len()].copy_from_slice(chunk);
+        e.ingest(
+            header(191),
+            MavMessage::STATUSTEXT(STATUSTEXT_DATA {
+                text: data.into(),
+                id: (now % 65534 + 1) as u16,
+                chunk_seq: idx as u8,
+                ..Default::default()
+            })
+            .into(),
+            now,
+        );
+    }
+}
+
+fn inject_flight_ack(e: &mut Engine, command: u16, result: u8, now: u64) {
+    let desired_seq = e
+        .flight
+        .last()
+        .and_then(|f| f.desired_field.as_ref())
+        .map_or(0, |field| e.telemetry.seq(field));
+    let f = e.flight.last_mut().unwrap();
+    f.state = "sent".into();
+    f.sent_ms = Some(now);
+    if f.desired_field.is_some() {
+        f.baseline_seq = desired_seq;
+    }
+    e.ingest(
+        MavHeader {
+            system_id: 1,
+            component_id: 1,
+            ..Default::default()
+        },
+        WireMessage::Command(commands::MavMessage::COMMAND_ACK(
+            commands::COMMAND_ACK_DATA {
+                command,
+                result,
+                target_system: 254,
+                target_component: 190,
+                ..Default::default()
+            },
+        )),
+        now,
+    );
+}
+
+#[test]
+fn underway_31015_allowed_without_spectro_or_baseline() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(d.path());
+    e.ingest(header(1), heartbeat(1), 100);
+    e.ingest(header(191), heartbeat(191), 100);
+    e.telemetry.put("USV_PROTO", 1.0, 100, 191);
+
+    for stat in [0.0, 3.0, 9.0, 12.0, 13.0] {
+        e.telemetry.put("USV_STAT", stat, 100, 191);
+        let snap = e.snapshot(100);
+        assert!(!snap.actions.iter().find(|a| a.command == 31010).unwrap().allowed);
+        assert!(snap.actions.iter().find(|a| a.command == 31015).unwrap().allowed);
+    }
+    e.telemetry.put("USV_STAT", 0.0, 100, 191);
+    let id = send(&mut e, 31015, 100);
+    assert!(e.records.iter().any(|r| r.id == id && r.command == 31015));
+}
+
+#[test]
+fn underway_autostart_full_cycle_sets_home_auto_and_rtl_on_mission_complete() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = setup_underway_engine(d.path(), 1.0, 5.0);
+    let id = send(&mut e, 31015, 100);
+    assert_eq!(
+        e.snapshot(100).underway_autostart.unwrap().stage,
+        UnderwayStage::Preparing
+    );
+
+    ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+    e.telemetry.put("USV_STAT", 14.0, 120, 191);
+    e.tick(120);
+
+    let u = e.snapshot(120).underway_autostart.unwrap();
+    assert_eq!(u.stage, UnderwayStage::SettingHome);
+    assert_eq!(e.flight.last().unwrap().command, 179);
+
+    inject_flight_ack(&mut e, 179, 0, 130);
+    e.tick(130);
+
+    let u = e.snapshot(130).underway_autostart.unwrap();
+    assert_eq!(u.stage, UnderwayStage::SwitchingAuto);
+    assert_eq!(e.flight.last().unwrap().command, 176);
+    assert_eq!(e.flight.last().unwrap().desired_value, Some(10.0));
+
+    inject_flight_ack(&mut e, 176, 0, 140);
+    e.telemetry.put("mode", 10.0, 140, 1);
+    e.tick(140);
+    assert_eq!(
+        e.snapshot(140).underway_autostart.unwrap().stage,
+        UnderwayStage::Sailing
+    );
+
+    ingest_event_with_reason(&mut e, &id, "terminal", "succeeded", "mission_complete", 2, 150);
+    e.tick(150);
+    let u = e.snapshot(150).underway_autostart.unwrap();
+    assert_eq!(u.stage, UnderwayStage::ReturningHome);
+    assert_eq!(e.flight.last().unwrap().command, 176);
+    assert_eq!(e.flight.last().unwrap().desired_value, Some(11.0));
+
+    inject_flight_ack(&mut e, 176, 0, 160);
+    e.telemetry.put("mode", 11.0, 160, 1);
+    e.tick(160);
+    assert_eq!(
+        e.snapshot(160).underway_autostart.unwrap().stage,
+        UnderwayStage::Done
+    );
+}
+
+#[test]
+fn underway_autostart_waits_for_arm_then_sets_home() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = setup_underway_engine(d.path(), 0.0, 5.0);
+    let id = send(&mut e, 31015, 100);
+    ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+    e.telemetry.put("USV_STAT", 14.0, 120, 191);
+    e.tick(120);
+
+    assert_eq!(
+        e.snapshot(120).underway_autostart.unwrap().stage,
+        UnderwayStage::WaitingArm
+    );
+    assert!(e.flight.is_empty());
+
+    e.telemetry.put("armed", 1.0, 130, 1);
+    e.tick(130);
+    assert_eq!(
+        e.snapshot(130).underway_autostart.unwrap().stage,
+        UnderwayStage::SettingHome
+    );
+    assert_eq!(e.flight.last().unwrap().command, 179);
+}
+
+#[test]
+fn underway_autostart_cancelled_by_31016() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = setup_underway_engine(d.path(), 1.0, 5.0);
+    let _id = send(&mut e, 31015, 100);
+    assert_eq!(
+        e.snapshot(100).underway_autostart.unwrap().stage,
+        UnderwayStage::Preparing
+    );
+
+    let _stop_id = send(&mut e, 31016, 110);
+    assert_eq!(
+        e.snapshot(110).underway_autostart.unwrap().stage,
+        UnderwayStage::Cancelled
+    );
+}
+
+#[test]
+fn underway_autostart_does_not_rtl_on_failed_or_non_mission_complete_terminal() {
+    for (outcome, reason) in [("failed", "spectrometer_not_ready"), ("succeeded", "survey_completed")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut e = setup_underway_engine(d.path(), 1.0, 5.0);
+        let id = send(&mut e, 31015, 100);
+        ingest_event_with_reason(&mut e, &id, "request", "accepted", "", 1, 110);
+        e.telemetry.put("USV_STAT", 14.0, 120, 191);
+        e.tick(120);
+        inject_flight_ack(&mut e, 179, 0, 130);
+        e.tick(130);
+        inject_flight_ack(&mut e, 176, 0, 140);
+        e.telemetry.put("mode", 10.0, 140, 1);
+        e.tick(140);
+        assert_eq!(
+            e.snapshot(140).underway_autostart.unwrap().stage,
+            UnderwayStage::Sailing
+        );
+        let flight_count = e.flight.len();
+
+        ingest_event_with_reason(&mut e, &id, "terminal", outcome, reason, 2, 150);
+        e.tick(150);
+        assert_eq!(
+            e.snapshot(150).underway_autostart.unwrap().stage,
+            UnderwayStage::Done
+        );
+        assert_eq!(e.flight.len(), flight_count);
+    }
 }
 
 #[test]

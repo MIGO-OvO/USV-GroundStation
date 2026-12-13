@@ -104,6 +104,33 @@ export function effectiveMissionKind(draft: MissionDraft): MissionKind {
   }
   return "waypoint_sampling";
 }
+export const preflightPhaseNames: Record<string, string> = {
+  spectro_start: "启动分光",
+  checking: "检查设备",
+  homing: "泵组归零",
+  compensating: "管路补偿",
+  separating: "油相分离",
+  injection: "进样准备",
+  spectro_wait: "等待分光基线",
+  verifying: "检查分光信号",
+  complete: "准备完成",
+  idle: "待机",
+  cancelled: "已取消",
+};
+export function activeTaskRequest(s: Snapshot): RequestRecord | undefined {
+  return [...s.requests]
+    .reverse()
+    .find(
+      (r) =>
+        !r.retired &&
+        r.generation === s.telemetry.generation &&
+        r.clock_id === s.clock_id &&
+        ["accepted", "executing"].includes(r.state) &&
+        r.timeline.at(-1)?.clock_id === s.clock_id &&
+        s.now_ms - r.timeline.at(-1)!.at_ms <= 6000 &&
+        [31010, 31014, 31015].includes(r.command),
+    );
+}
 export function requestLabel(r: RequestRecord) {
   return r.command === 31015 && r.event?.outcome === "succeeded" && !r.retired
     ? "走航采集中"
