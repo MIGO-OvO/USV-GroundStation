@@ -1,6 +1,13 @@
-import { Activity, Check, FlaskConical, Settings2 } from "lucide-react";
+import { Activity, Check, FlaskConical, Settings2, X } from "lucide-react";
 import { array, object, unpack } from "./backend";
-import { activeTaskRequest, field, number, preflightPhaseNames, statuses } from "./format";
+import {
+  PREFLIGHT_STEPS,
+  activeTaskRequest,
+  field,
+  number,
+  preflightPhaseNames,
+  statuses,
+} from "./format";
 import type { Snapshot } from "./types";
 
 const pidModes = ["空闲", "运行 / 暂停", "完成", "异常"];
@@ -133,6 +140,104 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
           total={s.payload_online ? field(s, "USV_LTOT") : null}
         />
       </div>
+    </section>
+  );
+}
+
+export function PreflightPipeline({ s }: { s: Snapshot }) {
+  const stat = s.payload_online ? field(s, "USV_STAT") : null;
+  const active31015 =
+    s.underway_autostart &&
+    s.requests.find((r) => r.id === s.underway_autostart?.request_id);
+  const latest31015 =
+    active31015 ??
+    [...s.requests].reverse().find((r) => r.command === 31015);
+  const underway = s.underway_autostart ?? null;
+  const preflightFailed =
+    latest31015 &&
+    ["failed", "cancelled"].includes(latest31015.state) &&
+    Boolean(latest31015.event?.preflight_phase);
+  const show =
+    Boolean(underway) ||
+    stat === 8 ||
+    stat === 14 ||
+    Boolean(preflightFailed);
+  if (!show) return null;
+
+  const isLabTest = Boolean(
+    underway?.preflight_only ||
+      (latest31015 && Math.abs((latest31015.params[1] ?? 0) - 1) < 1e-4),
+  );
+  const phase =
+    latest31015?.event?.preflight_phase ||
+    (stat === 14 || underway?.stage === "done" ? "complete" : undefined);
+  const failed =
+    underway?.stage === "failed" ||
+    latest31015?.state === "failed" ||
+    latest31015?.state === "cancelled";
+  const failReason = latest31015?.event?.reason?.trim();
+  const currentIdx =
+    stat === 14 || phase === "complete"
+      ? PREFLIGHT_STEPS.length - 1
+      : phase
+        ? PREFLIGHT_STEPS.findIndex((step) => step.key === phase)
+        : 0;
+  const effectiveIdx = currentIdx >= 0 ? currentIdx : 0;
+
+  return (
+    <section className="preflight-pipeline" aria-label="走航预准备流程">
+      <div className="preflight-pipeline-head">
+        <div className="preflight-pipeline-title">
+          <strong>走航预准备流水线</strong>
+          <span
+            className={`preflight-mode-chip ${isLabTest ? "lab" : ""}`}
+          >
+            {isLabTest ? "实验室预准备测试 · 不联动飞控" : "走航自动起航"}
+          </span>
+        </div>
+        <span className={`sampling-state ${failed ? "error" : ""}`}>
+          {underway?.detail ||
+            (stat === 14
+              ? "预准备已完成，进入连续走航"
+              : failed
+                ? `预准备未完成${failReason ? `：${failReason}` : ""}`
+                : phase
+                  ? `当前阶段：${preflightPhaseNames[phase] ?? phase}`
+                  : "等待设备报告阶段")}
+        </span>
+      </div>
+      <ol className="preflight-steps">
+        {PREFLIGHT_STEPS.map((step, idx) => {
+          const isCompleteAll = stat === 14 || phase === "complete" || underway?.stage === "done";
+          const stepState = isCompleteAll
+            ? "done"
+            : failed && idx === effectiveIdx
+              ? "failed"
+              : idx < effectiveIdx
+                ? "done"
+                : idx === effectiveIdx
+                  ? "active"
+                  : "pending";
+          return (
+            <li
+              key={step.key}
+              className={`preflight-step ${stepState}`}
+              aria-current={stepState === "active" ? "step" : undefined}
+            >
+              <span className="preflight-step-dot" aria-hidden="true">
+                {stepState === "done" ? (
+                  <Check size={12} />
+                ) : stepState === "failed" ? (
+                  <X size={12} />
+                ) : (
+                  idx + 1
+                )}
+              </span>
+              <span>{step.label}</span>
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { emptySnapshot } from "./backend";
-import { PumpDetails, SamplingProgress } from "./SamplingStatus";
+import { PreflightPipeline, PumpDetails, SamplingProgress } from "./SamplingStatus";
 import { SignalChart } from "./PayloadWorkspace";
 
 afterEach(() => {
@@ -165,4 +165,72 @@ it("displays draining_loop and flushing_oil states for active 31015 survey reque
   s.requests[0].event!.state = "flushing_oil";
   view.rerender(<SamplingProgress s={s} />);
   expect(screen.getByText("连续走航 · 原地油相推送")).toBeInTheDocument();
+});
+
+it("renders PreflightPipeline stages for lab preflight test, active phase, and completion", () => {
+  const s = snapshot();
+  s.telemetry.fields.USV_STAT.value = 8;
+  s.underway_autostart = {
+    request_id: "req-lab-pre",
+    stage: "preparing",
+    detail: "实验室预准备测试中（仅测试载荷预准备，不联动飞控起航）",
+    flight_id: null,
+    started_ms: 0,
+    stage_ms: 0,
+    preflight_only: true,
+  };
+  s.requests.push({
+    id: "req-lab-pre",
+    target_system: 1,
+    sender_system: 254,
+    sender_component: 190,
+    session: 1,
+    request: 1,
+    command: 31015,
+    params: [0, 1],
+    created_unix_ms: 0,
+    clock_id: s.clock_id,
+    created_ms: 0,
+    last_send_ms: 0,
+    attempts: 1,
+    retry_allowed: false,
+    generation: s.telemetry.generation,
+    state: "executing",
+    receipt: true,
+    seq: 2,
+    retired: false,
+    observed_running: true,
+    end_status_seq: null,
+    stop_targets: [],
+    cleanup_failed: false,
+    event: {
+      v: 1,
+      session: 1,
+      tcp_session: 1,
+      request: 1,
+      command: 31015,
+      sender_system: 1,
+      sender_component: 191,
+      phase: "progress",
+      outcome: "",
+      reason: "",
+      seq: 2,
+      attempt_id: "att-lab",
+      preflight_phase: "separating",
+      cleanup_failed: false,
+    },
+    timeline: [{ at_ms: 0, clock_id: s.clock_id, name: "progress", detail: "" }],
+  });
+  const view = render(<PreflightPipeline s={s} />);
+  expect(screen.getByText("实验室预准备测试 · 不联动飞控")).toBeInTheDocument();
+  expect(view.container.querySelector('[aria-current="step"]')).toHaveTextContent(
+    "油相分离",
+  );
+
+  s.telemetry.fields.USV_STAT.value = 14;
+  s.underway_autostart.stage = "done";
+  s.underway_autostart.detail =
+    "实验室预准备测试通过（载荷已进入连续走航态，未联动飞控起航；可点击停止走航结束测试）";
+  view.rerender(<PreflightPipeline s={s} />);
+  expect(view.container.querySelectorAll(".preflight-step.done")).toHaveLength(9);
 });

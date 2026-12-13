@@ -27,17 +27,22 @@ import type {
   MissionDraft,
   Intent,
   SendIntent,
+  PumpAxis,
 } from "./types";
 import { useStation, native, android, object, call } from "./backend";
+import { controlArgs } from "./rosAccess";
 import { useSamplingConfig } from "./SamplingConfiguration";
 import {
   SPEED_RATIO_PRESETS,
   activeTaskRequest,
   commands,
   effectiveMissionKind,
+  encodeCalibrationAxesMask,
   field,
+  formatCalibrationAxes,
   missionKindLabel,
   modes,
+  normalizeCalibrationAxes,
   preflightPhaseNames,
   requestLabel,
   statuses,
@@ -73,6 +78,7 @@ const defaults: Preferences = {
   offline: false,
   theme: "light",
   mapEnabled: true,
+  calibrationAxes: ["X", "Y", "Z", "A"],
 };
 function loadPreferences(): Preferences {
   try {
@@ -80,6 +86,7 @@ function loadPreferences(): Preferences {
     return {
       ...defaults,
       ...saved,
+      calibrationAxes: normalizeCalibrationAxes(saved.calibrationAxes),
       ...(saved.rosUrl === "http://127.0.0.1:5000"
         ? { rosUrl: defaults.rosUrl }
         : {}),
@@ -145,6 +152,8 @@ function Cockpit({
   onPlan,
   onOpenDataCenter,
   onLocationError,
+  onCalibrationAxesChange,
+  labSimActive = false,
 }: {
   s: Snapshot;
   preferences: Preferences;
@@ -154,6 +163,8 @@ function Cockpit({
   onPlan: () => void;
   onOpenDataCenter: () => void;
   onLocationError: (error: string | null) => void;
+  onCalibrationAxesChange?: (axes: PumpAxis[]) => void;
+  labSimActive?: boolean;
 }) {
   const [dismissedSurveyId, setDismissedSurveyId] = useState<string | null>(
     null,
@@ -559,7 +570,9 @@ function Cockpit({
                         <Circle size={10} aria-hidden="true" />
                       )}
                       {status === 14
-                        ? "走航就绪"
+                        ? s.underway_autostart?.preflight_only
+                          ? "实验室预准备通过"
+                          : "走航就绪"
                         : status === 8
                           ? preflightLabel
                           : "走航预准备"}
@@ -608,17 +621,22 @@ function Cockpit({
                         type="button"
                         className="text-button"
                         disabled={!calibrateAction?.allowed}
-                        title={calibrateAction?.reason || "执行泵组相对零点归零"}
+                        title={
+                          calibrateAction?.reason ||
+                          `对 ${formatCalibrationAxes(preferences.calibrationAxes)} 执行相对零点归零`
+                        }
                         onClick={() =>
                           void send(
                             {
                               type: "payload",
                               command: 31014,
-                              param1: 0,
+                              param1: encodeCalibrationAxesMask(
+                                preferences.calibrationAxes,
+                              ),
                               param2: 0,
                               confirmed: true,
                             },
-                            `对无人船 ${s.telemetry.system_id} 执行归零校准。`,
+                            `对无人船 ${s.telemetry.system_id} 执行归零校准（参与轴：${formatCalibrationAxes(preferences.calibrationAxes)}）。`,
                           )
                         }
                       >
@@ -886,6 +904,9 @@ function Cockpit({
               missionKind={activeKind}
               modeTab={payloadMode}
               onModeTabChange={setPayloadMode}
+              calibrationAxes={preferences.calibrationAxes}
+              onCalibrationAxesChange={onCalibrationAxesChange}
+              labSimActive={labSimActive}
             />
           </section>
         </aside>
@@ -899,6 +920,19 @@ export default function App() {
   const samplingConfig = useSamplingConfig(s);
   const [workspace, setWorkspace] = useState<Workspace>("cockpit");
   const [preferences, setPreferences] = useState<Preferences>(loadPreferences);
+  const loadedShipAxesKey = samplingConfig.loadedCalibrationAxes
+    ? samplingConfig.loadedCalibrationAxes.join(",")
+    : "";
+  useEffect(() => {
+    if (!loadedShipAxesKey) return;
+    const synced = normalizeCalibrationAxes(loadedShipAxesKey.split(","));
+    setPreferences((prev) =>
+      normalizeCalibrationAxes(prev.calibrationAxes).join(",") === synced.join(",")
+        ? prev
+        : { ...prev, calibrationAxes: synced },
+    );
+  }, [loadedShipAxesKey]);
+  const [labActionBusy, setLabActionBusy] = useState(false);
   const [draft, setDraft] = useState<MissionDraft>(loadDraft);
   const [selectedRequest, setSelectedRequest] = useState("");
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -1025,6 +1059,39 @@ export default function App() {
   const headerVoltage = field(s, "battery_voltage");
   const headerPayloadStat = s.payload_online ? field(s, "USV_STAT") : null;
   const samplingMissionKind = effectiveMissionKind(s.mission.draft ?? draft);
+  const telemetryLabCode = s.payload_online ? field(s, "USV_LAB") : null;
+  const effectiveLabCode =
+    telemetryLabCode !== null
+      ? telemetryLabCode
+      : samplingConfig.draft
+        ? samplingConfig.draft.labEnabled
+          ? samplingConfig.draft.labDataSource === "simulated"
+            ? 2
+            : 1
+          : 0
+        : null;
+  const labSimActive = effectiveLabCode === 2;
+  async function disableSimulatedLabMode() {
+    if (!native || s.telemetry.system_id === null || labActionBusy) return;
+    setLabActionBusy(true);
+    try {
+      await call<unknown>("ros_control", {
+        ...controlArgs(preferences.rosUrl, "POST", "/api/config", {
+          lab_mode: { enabled: false },
+        }),
+        transport: "mavlink",
+        expectedSystem: s.telemetry.system_id,
+      });
+      if (samplingConfig.draft) {
+        await samplingConfig.read();
+      }
+      notify("已关闭模拟实验模式（切回真机模式）");
+    } catch (err) {
+      notify(`关闭模拟模式失败：${String(err)}`, true);
+    } finally {
+      setLabActionBusy(false);
+    }
+  }
   return (
     <div className={`app-shell${locationError ? " has-location-warning" : ""}`}>
       <header
@@ -1158,6 +1225,20 @@ export default function App() {
           </div>
         )}
         <SafetyBanner s={s} send={send} />
+        <LabModeBanner
+          labCode={effectiveLabCode}
+          canConfigure={native && s.link === "connected" && s.telemetry.system_id !== null}
+          busy={labActionBusy}
+          onDisableSimulated={() => void disableSimulatedLabMode()}
+          onOpenSamplingConfig={() => {
+            setWorkspace("sampling");
+            window.setTimeout(() => {
+              document
+                .getElementById("sampling-config")
+                ?.scrollIntoView({ behavior: "smooth" });
+            }, 80);
+          }}
+        />
         {workspace === "cockpit" && (
           <Cockpit
             s={s}
@@ -1175,6 +1256,10 @@ export default function App() {
               }, 80);
             }}
             onLocationError={setLocationError}
+            onCalibrationAxesChange={(axes) =>
+              setPreferences((prev) => ({ ...prev, calibrationAxes: axes }))
+            }
+            labSimActive={labSimActive}
           />
         )}
         {workspace === "planner" && (
@@ -1197,6 +1282,10 @@ export default function App() {
             series={series}
             onRequest={openRequest}
             missionKind={samplingMissionKind}
+            onCalibrationAxesChange={(axes) =>
+              setPreferences((prev) => ({ ...prev, calibrationAxes: axes }))
+            }
+            labSimActive={labSimActive}
           />
         )}
         {workspace === "diagnostics" && (
@@ -1296,6 +1385,63 @@ export default function App() {
           onConfirm={(name) => void execute(confirmation.intent, name)}
         />
       )}
+    </div>
+  );
+}
+
+export function LabModeBanner({
+  labCode,
+  canConfigure,
+  busy,
+  onDisableSimulated,
+  onOpenSamplingConfig,
+}: {
+  labCode: number | null;
+  canConfigure: boolean;
+  busy: boolean;
+  onDisableSimulated: () => void;
+  onOpenSamplingConfig: () => void;
+}) {
+  if (labCode !== 1 && labCode !== 2) return null;
+  if (labCode === 1) {
+    return (
+      <div className="lab-mode-banner real" role="status">
+        <span>船端当前处于实验模式（真机硬件数据，lab_mode = real）</span>
+        <div className="lab-mode-banner-actions">
+          <button
+            type="button"
+            className="text-button"
+            onClick={onOpenSamplingConfig}
+          >
+            前往采样配置
+          </button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="lab-mode-banner sim" role="alert">
+      <div className="safety-title">
+        <AlertTriangle size={17} />
+        <strong>船端当前处于实验模拟模式（lab_mode = simulated）</strong>
+        <span>走航 31015 将跳过真实泵组与预准备、仅生成模拟数据；真机/实船作业前请先关闭。</span>
+      </div>
+      <div className="lab-mode-banner-actions">
+        <button
+          type="button"
+          className="text-button"
+          onClick={onOpenSamplingConfig}
+        >
+          前往采样配置
+        </button>
+        <button
+          type="button"
+          disabled={!canConfigure || busy}
+          onClick={onDisableSimulated}
+        >
+          {busy ? "关闭中…" : "关闭模拟模式（切回真机）"}
+        </button>
+      </div>
     </div>
   );
 }

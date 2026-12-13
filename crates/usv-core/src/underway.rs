@@ -37,6 +37,8 @@ pub struct UnderwayAutostart {
     pub flight_id: Option<String>,
     pub started_ms: u64,
     pub stage_ms: u64,
+    #[serde(default)]
+    pub preflight_only: bool,
 }
 
 impl Engine {
@@ -93,6 +95,7 @@ impl Engine {
             flight_id: None,
             started_ms: now,
             stage_ms: now,
+            preflight_only: false,
         });
         self.log(
             now,
@@ -106,6 +109,36 @@ impl Engine {
                 "stage": UnderwayStage::Preparing,
                 "detail": detail,
                 "flight_id": None::<String>,
+                "preflight_only": false,
+            }),
+        );
+    }
+
+    pub(crate) fn start_underway_preflight_test(&mut self, request_id: String, now: u64) {
+        let detail = "实验室预准备测试中（仅测试载荷预准备，不联动飞控起航）".to_string();
+        self.underway_retry_since = None;
+        self.underway = Some(UnderwayAutostart {
+            request_id: request_id.clone(),
+            stage: UnderwayStage::Preparing,
+            detail: detail.clone(),
+            flight_id: None,
+            started_ms: now,
+            stage_ms: now,
+            preflight_only: true,
+        });
+        self.log(
+            now,
+            "underway_autostart",
+            "local",
+            None,
+            None,
+            None,
+            json!({
+                "request_id": request_id,
+                "stage": UnderwayStage::Preparing,
+                "detail": detail,
+                "flight_id": None::<String>,
+                "preflight_only": true,
             }),
         );
     }
@@ -207,7 +240,14 @@ impl Engine {
                     return;
                 }
                 if r.receipt && stat == Some(14.0) {
-                    if self.telemetry.get("mode", now) == Some(10.0) {
+                    if u.preflight_only {
+                        self.transition_underway(
+                            UnderwayStage::Done,
+                            "实验室预准备测试通过（载荷已进入连续走航态，未联动飞控起航；可点击停止走航结束测试）",
+                            None,
+                            now,
+                        );
+                    } else if self.telemetry.get("mode", now) == Some(10.0) {
                         self.transition_underway(
                             UnderwayStage::Sailing,
                             "已手动切 AUTO，未自动设置 HOME",

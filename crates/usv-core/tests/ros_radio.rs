@@ -173,6 +173,7 @@ fn selected_api_scope_codec_and_wrong_sender_session_boundaries() {
         "/api/calibration/offsets",
         "/api/waypoint-sampling",
         "/api/hardware/config",
+        "/api/lab/config",
     ] {
         assert!(allowed("GET", path));
         assert!(allowed("POST", path));

@@ -3488,3 +3488,55 @@ pre {
   padding: 4px 10px;
   font-size: 12px;
 }
+.calibration-axis-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.calibration-axis-row .caption {
+  margin: 0;
+}
+.calibration-axis-chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.axis-chip {
+  min-height: 28px;
+  padding: 3px 6px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+.axis-chip.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.lab-mode-banner {
+  padding: 8px 20px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.lab-mode-banner.sim {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-bottom-color: color-mix(in srgb, var(--warning) 28%, transparent);
+}
+.lab-mode-banner.real {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.lab-mode-banner-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

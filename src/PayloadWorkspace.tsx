@@ -1,13 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import { Play, Pause, Square, RefreshCw, Activity, RotateCcw } from "lucide-react";
-import type { MissionKind, Snapshot, Preferences, SendIntent } from "./types";
-import { activeTaskRequest, field, number, commands, time } from "./format";
+import type {
+  MissionKind,
+  PumpAxis,
+  Snapshot,
+  Preferences,
+  SendIntent,
+} from "./types";
+import {
+  PUMP_AXES,
+  activeTaskRequest,
+  commands,
+  encodeCalibrationAxesMask,
+  field,
+  formatCalibrationAxes,
+  normalizeCalibrationAxes,
+  number,
+  time,
+} from "./format";
 import { useRos } from "./backend";
 import SamplingConfiguration, {
   type useSamplingConfig,
 } from "./SamplingConfiguration";
 import { Empty, Reading, RequestSummary } from "./ui";
-import { SamplingProgress, PumpDetails, pidMode } from "./SamplingStatus";
+import {
+  PreflightPipeline,
+  PumpDetails,
+  SamplingProgress,
+  pidMode,
+} from "./SamplingStatus";
 import "./SamplingStatus.css";
 
 export interface SignalPoint {
@@ -194,6 +215,9 @@ export function PayloadControls({
   missionKind,
   modeTab: controlledModeTab,
   onModeTabChange,
+  calibrationAxes: rawCalibrationAxes,
+  onCalibrationAxesChange,
+  labSimActive = false,
 }: {
   s: Snapshot;
   send: SendIntent;
@@ -201,7 +225,13 @@ export function PayloadControls({
   missionKind?: MissionKind;
   modeTab?: "survey" | "point";
   onModeTabChange?: (tab: "survey" | "point") => void;
+  calibrationAxes?: readonly PumpAxis[];
+  onCalibrationAxesChange?: (axes: PumpAxis[]) => void;
+  labSimActive?: boolean;
 }) {
+  const calibrationAxes = normalizeCalibrationAxes(rawCalibrationAxes);
+  const calibrationMask = encodeCalibrationAxesMask(calibrationAxes);
+  const skippedAxes = PUMP_AXES.filter((a) => !calibrationAxes.includes(a));
   const stat = s.payload_online ? field(s, "USV_STAT") : null;
   const spectroActive = s.payload_online && field(s, "USV_VLD") === 1;
   const activeReq = activeTaskRequest(s);
@@ -232,14 +262,30 @@ export function PayloadControls({
     }
   }, [controlledModeTab, surveyRunning, pointRunning, missionKind]);
 
-  function actionConfirmation(c: number) {
+  function actionConfirmation(c: number, param2 = 0) {
+    if (c === 31015 && param2 === 1) {
+      return `对无人船 ${s.telemetry.system_id} 启动实验室预准备测试（31015）。仅在原地依次执行分光、归零、补偿、油相分离、进样、基线校验等载荷预准备流程，绝不联动飞控设 HOME、切 AUTO 或解锁推进；完成后可点击“停止走航”结束测试。`;
+    }
     if (c === 31015) {
       return `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（必要时自动启动分光并以稳定 10 秒信号设基线），完成后自动把当前位置设为 HOME 并切 AUTO 起航；任务完成并完成原地收尾后自动 RTL 返航。`;
     }
-    if ([31010, 31014].includes(c)) {
+    if (c === 31014) {
+      return `对无人船 ${s.telemetry.system_id} 执行归零校准（参与轴：${formatCalibrationAxes(calibrationAxes)}）。`;
+    }
+    if (c === 31010) {
       return `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`;
     }
     return undefined;
+  }
+
+  function toggleCalibrationAxis(axis: PumpAxis) {
+    if (!onCalibrationAxesChange) return;
+    const selected = calibrationAxes.includes(axis);
+    if (selected && calibrationAxes.length <= 1) return;
+    const next = selected
+      ? calibrationAxes.filter((item) => item !== axis)
+      : normalizeCalibrationAxes([...calibrationAxes, axis]);
+    onCalibrationAxesChange(next);
   }
 
   function renderActionButton(
@@ -248,6 +294,10 @@ export function PayloadControls({
       className?: string;
       icon?: "play" | "pause" | "square" | "calibrate";
       label?: string;
+      param1?: number;
+      param2?: number;
+      extraDisabled?: boolean;
+      disabledTitle?: string;
     },
   ) {
     const action = s.actions.find((a) => a.command === c);
@@ -255,23 +305,30 @@ export function PayloadControls({
     const iconType =
       options?.icon ?? (stop ? "square" : c === 31012 ? "pause" : "play");
     const buttonLabel = options?.label ?? commands[c];
+    const param1 = options?.param1 ?? (c === 31014 ? calibrationMask : 0);
+    const param2 = options?.param2 ?? 0;
+    const disabled = !action?.allowed || Boolean(options?.extraDisabled);
     return (
       <button
-        key={c}
+        key={`${c}-${param2}-${buttonLabel}`}
         type="button"
-        disabled={!action?.allowed}
-        title={action?.reason || commands[c]}
+        disabled={disabled}
+        title={
+          (options?.extraDisabled && options?.disabledTitle) ||
+          action?.reason ||
+          buttonLabel
+        }
         className={options?.className ?? (stop ? "danger-outline" : "")}
         onClick={() =>
           void send(
             {
               type: "payload",
               command: c,
-              param1: 0,
-              param2: 0,
+              param1,
+              param2,
               confirmed: true,
             },
-            actionConfirmation(c),
+            actionConfirmation(c, param2),
           )
         }
       >
@@ -377,6 +434,37 @@ export function PayloadControls({
           {renderSpectroToggle("分光采集：开", "分光采集：关")}
           {renderActionButton(31017, { className: "" })}
         </div>
+        {onCalibrationAxesChange && (
+          <div className="calibration-axis-row">
+            <div
+              className="calibration-axis-chips"
+              role="group"
+              aria-label="归零参与轴"
+            >
+              {PUMP_AXES.map((axis) => {
+                const selected = calibrationAxes.includes(axis);
+                return (
+                  <button
+                    key={axis}
+                    type="button"
+                    aria-pressed={selected}
+                    className={`axis-chip ${selected ? "selected" : ""}`}
+                    disabled={selected && calibrationAxes.length <= 1}
+                    onClick={() => toggleCalibrationAxis(axis)}
+                  >
+                    {axis} 轴
+                  </button>
+                );
+              })}
+            </div>
+            <span className="caption">
+              参与归零：{formatCalibrationAxes(calibrationAxes)}
+              {skippedAxes.length
+                ? `（已跳过 ${skippedAxes.join("、")}）`
+                : ""}
+            </span>
+          </div>
+        )}
         {renderActionButton(31014, {
           className: "payload-full-btn",
           icon: "calibrate",
@@ -428,6 +516,14 @@ export function PayloadControls({
                 ? "payload-cta"
                 : "primary payload-cta",
             })}
+            {renderActionButton(31015, {
+              className: "payload-full-btn",
+              label: "仅测预准备（实验室）",
+              param2: 1,
+              extraDisabled: labSimActive,
+              disabledTitle:
+                "当前处于模拟数据源（lab_mode = simulated），请先关闭模拟模式后再测试真机预准备",
+            })}
             {renderActionButton(31016, {
               className: "stop-soft payload-full-btn",
             })}
@@ -475,6 +571,8 @@ export default function PayloadWorkspace({
   series,
   onRequest,
   missionKind,
+  onCalibrationAxesChange,
+  labSimActive = false,
 }: {
   s: Snapshot;
   preferences: Preferences;
@@ -483,6 +581,8 @@ export default function PayloadWorkspace({
   series: { voltage: SignalPoint[]; absorbance: SignalPoint[] };
   onRequest: (id: string) => void;
   missionKind?: MissionKind;
+  onCalibrationAxesChange?: (axes: PumpAxis[]) => void;
+  labSimActive?: boolean;
 }) {
   const [signal, setSignal] = useState<"voltage" | "absorbance">("voltage");
   const health = useRos(
@@ -510,6 +610,7 @@ export default function PayloadWorkspace({
         </button>
       </header>
       <div className="sampling-scroll">
+        <PreflightPipeline s={s} />
         <div className="sampling-top">
           <section className="sampling-instruments">
             <div className="instrument-row">
@@ -586,7 +687,14 @@ export default function PayloadWorkspace({
           </section>
           <aside className="sampling-actions">
             <h2>载荷操作</h2>
-            <PayloadControls s={s} send={send} missionKind={missionKind} />
+            <PayloadControls
+              s={s}
+              send={send}
+              missionKind={missionKind}
+              calibrationAxes={preferences.calibrationAxes}
+              onCalibrationAxesChange={onCalibrationAxesChange}
+              labSimActive={labSimActive}
+            />
             <div className="latest-command">
               <h3>最近请求</h3>
               <RequestSummary record={s.requests.at(-1)} onOpen={onRequest} />

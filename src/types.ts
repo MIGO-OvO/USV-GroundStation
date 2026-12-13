@@ -104,6 +104,7 @@ export interface Diagnostic {
   session: number | null;
   detail: unknown;
 }
+export type PumpAxis = "X" | "Y" | "Z" | "A";
 export type MissionKind =
   | "underway_survey"
   | "waypoint_sampling"
@@ -265,6 +266,7 @@ export interface Snapshot {
     flight_id?: string | null;
     started_ms: number;
     stage_ms: number;
+    preflight_only?: boolean;
   } | null;
 }
 export type Intent =
@@ -296,6 +298,7 @@ export interface Preferences {
   offline: boolean;
   theme: "light" | "dark";
   mapEnabled: boolean;
+  calibrationAxes?: PumpAxis[];
 }
 export type Notify = (text: string, error?: boolean) => void;
 export type SendIntent = (

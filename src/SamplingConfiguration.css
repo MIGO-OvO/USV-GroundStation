@@ -40,6 +40,19 @@
 .sampling-loop .checkbox {
   min-height: 34px;
 }
+.sampling-axis-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.sampling-axis-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  color: var(--text);
+}
 .sampling-steps {
   display: grid;
   grid-template-columns: minmax(10rem, 1fr) minmax(0, 4fr);

@@ -443,7 +443,33 @@ impl Engine {
             self.identity_error = Some(e);
         }
     }
+    fn calibration_axes_from_param(param1: f32) -> Result<Vec<&'static str>> {
+        if !param1.is_finite() || param1 < 0.0 || (param1 - param1.round()).abs() > 1e-4 {
+            return Err("归零参与轴参数无效（应为 0 或 1~15）".into());
+        }
+        let mask = param1.round() as u32;
+        if mask == 0 {
+            return Ok(Vec::new());
+        }
+        if mask > 15 {
+            return Err("归零参与轴参数无效（应为 0 或 1~15）".into());
+        }
+        let fields = [
+            (1, "PUMP_X"),
+            (2, "PUMP_Y"),
+            (4, "PUMP_Z"),
+            (8, "PUMP_A"),
+        ];
+        Ok(fields
+            .into_iter()
+            .filter(|(bit, _)| mask & bit != 0)
+            .map(|(_, field)| field)
+            .collect())
+    }
     pub fn payload_gate(&self, c: u16, now: u64) -> Result<()> {
+        self.payload_gate_with_params(c, [0.0, 0.0], now)
+    }
+    pub fn payload_gate_with_params(&self, c: u16, params: [f32; 2], now: u64) -> Result<()> {
         if !(31010..=31019).contains(&c) {
             return Err("载荷命令不在 31010 至 31019 范围".into());
         }
@@ -506,12 +532,25 @@ impl Engine {
         {
             return Err("等待载荷回到可采样状态".into());
         }
-        if c == 31014
-            && ["PUMP_X", "PUMP_Y", "PUMP_Z", "PUMP_A"]
-                .iter()
-                .any(|f| self.telemetry.get(f, now).is_none_or(|v| v < 0.0))
-        {
-            return Err("等待四轴已校准角度反馈".into());
+        if c == 31014 {
+            let selected = Self::calibration_axes_from_param(params[0])?;
+            if selected.is_empty() {
+                if !["PUMP_X", "PUMP_Y", "PUMP_Z", "PUMP_A"]
+                    .iter()
+                    .any(|f| self.telemetry.get(f, now).is_some_and(|v| v >= 0.0))
+                {
+                    return Err("等待至少一个已校准泵轴的角度反馈".into());
+                }
+            } else {
+                let missing: Vec<&str> = selected
+                    .into_iter()
+                    .filter(|f| self.telemetry.get(f, now).is_none_or(|v| v < 0.0))
+                    .map(|f| f.trim_start_matches("PUMP_"))
+                    .collect();
+                if !missing.is_empty() {
+                    return Err(format!("等待 {} 轴已校准角度反馈", missing.join("、")));
+                }
+            }
         }
         if c == 31012
             && self
@@ -735,7 +774,7 @@ impl Engine {
         Ok(())
     }
     fn create_payload(&mut self, command: u16, params: [f32; 2], now: u64) -> Result<String> {
-        self.payload_gate(command, now)?;
+        self.payload_gate_with_params(command, params, now)?;
         if params.iter().any(|v| !v.is_finite()) {
             return Err("命令参数必须是有限数值".into());
         }
@@ -952,7 +991,11 @@ impl Engine {
                 }
                 let id = self.create_payload(command, [param1, param2], now)?;
                 if command == 31015 {
-                    self.start_underway_autostart(id.clone(), now);
+                    if (param2 - 1.0).abs() < 1e-4 {
+                        self.start_underway_preflight_test(id.clone(), now);
+                    } else {
+                        self.start_underway_autostart(id.clone(), now);
+                    }
                 }
                 Ok(json!({"request_id":id}))
             }

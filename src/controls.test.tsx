@@ -12,7 +12,7 @@ import { emptySnapshot } from "./backend";
 import { PayloadControls } from "./PayloadWorkspace";
 import { Timeline } from "./Diagnostics";
 import { Reading } from "./ui";
-import App from "./App";
+import App, { LabModeBanner } from "./App";
 import Settings from "./Settings";
 
 const mock = vi.hoisted(() => ({
@@ -630,4 +630,112 @@ it("structures Sampling payload controls by active mission kind and separates po
   expect(screen.getByRole("button", { name: "恢复采样" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "停止采样及输出" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "启动走航" })).toBeNull();
+});
+
+it("lets operators unselect unmounted X axis and test lab preflight without mission/flight", () => {
+  localStorage.setItem(
+    "usv.mission",
+    JSON.stringify({
+      version: 1,
+      name: "东湖走航",
+      kind: "underway_survey",
+      waypoints: [
+        { lat: 25.314, lon: 110.412, altitude: 0, sample: false, timeout_s: 1800 },
+      ],
+    }),
+  );
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "");
+  };
+  mock.snapshot.link = "connected";
+  mock.snapshot.payload_online = true;
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.actions = mock.snapshot.actions.map((a) => ({ ...a, allowed: true }));
+
+  render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: /^采样$/ }));
+
+  const axisGroup = screen.getByRole("group", { name: "归零参与轴" });
+  expect(within(axisGroup).getByRole("button", { name: "X 轴" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  fireEvent.click(within(axisGroup).getByRole("button", { name: "X 轴" }));
+  expect(within(axisGroup).getByRole("button", { name: "X 轴" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  expect(screen.getByText(/参与归零：Y \/ Z \/ A（已跳过 X）/)).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "归零校准" }));
+  const calDialog = screen.getByRole("dialog");
+  expect(calDialog).toHaveTextContent("Y / Z / A");
+  fireEvent.click(within(calDialog).getByRole("button", { name: "确认执行" }));
+  expect(mock.send).toHaveBeenCalledWith({
+    type: "payload",
+    command: 31014,
+    param1: 14,
+    param2: 0,
+    confirmed: true,
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "仅测预准备（实验室）" }));
+  const preflightDialog = screen.getByRole("dialog");
+  expect(preflightDialog).toHaveTextContent("绝不联动飞控设 HOME");
+  fireEvent.click(within(preflightDialog).getByRole("button", { name: "取消" }));
+
+  const directSend = vi.fn().mockResolvedValue(undefined);
+  render(
+    <PayloadControls
+      s={mock.snapshot}
+      send={directSend}
+      missionKind="underway_survey"
+    />,
+  );
+  const labButtons = screen.getAllByRole("button", { name: "仅测预准备（实验室）" });
+  fireEvent.click(labButtons[labButtons.length - 1]);
+  expect(directSend).toHaveBeenCalledWith(
+    {
+      type: "payload",
+      command: 31015,
+      param1: 0,
+      param2: 1,
+      confirmed: true,
+    },
+    expect.stringContaining("绝不联动飞控设 HOME"),
+  );
+});
+
+it("displays simulated lab_mode warning banner, disables lab preflight test, and invokes callbacks", () => {
+  mock.snapshot.link = "connected";
+  mock.snapshot.payload_online = true;
+  mock.snapshot.telemetry.system_id = 1;
+  mock.snapshot.actions = mock.snapshot.actions.map((a) => ({ ...a, allowed: true }));
+  mock.snapshot.telemetry.fields.USV_LAB = {
+    value: 2,
+    received_ms: 0,
+    sequence: 1,
+    source_component: 191,
+  };
+
+  render(<App />);
+  const banner = screen.getByRole("alert");
+  expect(banner).toHaveTextContent("实验模拟模式");
+  fireEvent.click(screen.getByRole("button", { name: /^采样$/ }));
+  fireEvent.click(screen.getByRole("tab", { name: "连续走航" }));
+  expect(screen.getByRole("button", { name: "仅测预准备（实验室）" })).toBeDisabled();
+
+  const onDisable = vi.fn();
+  const onJump = vi.fn();
+  render(
+    <LabModeBanner
+      labCode={2}
+      canConfigure={true}
+      busy={false}
+      onDisableSimulated={onDisable}
+      onOpenSamplingConfig={onJump}
+    />,
+  );
+  fireEvent.click(screen.getAllByRole("button", { name: "关闭模拟模式（切回真机）" })[1]);
+  expect(onDisable).toHaveBeenCalledTimes(1);
 });

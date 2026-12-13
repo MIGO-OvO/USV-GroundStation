@@ -9,14 +9,15 @@ import {
   Trash2,
 } from "lucide-react";
 import { call, native, object, unpack } from "./backend";
+import { PUMP_AXES, normalizeCalibrationAxes } from "./format";
 import { isConfig } from "./RosConfigEditor";
 import { controlArgs } from "./rosAccess";
-import type { Snapshot } from "./types";
+import type { PumpAxis, Snapshot } from "./types";
 import "./SamplingConfiguration.css";
 
 const path = "/api/config";
-const axes = ["X", "Y", "Z", "A"] as const;
-type Axis = (typeof axes)[number];
+const axes = PUMP_AXES;
+type Axis = PumpAxis;
 type Step = Record<string, unknown>;
 type Sequence = { steps: Step[]; loop_count: number };
 type Preflight = {
@@ -29,28 +30,42 @@ type SurveyFinish = {
   survey_tail_flush_margin_s: number;
   survey_tail_flush_rpm: number;
 };
+type LabModeConfig = {
+  enabled: boolean;
+  data_source: "real" | "simulated";
+  bypass_pid_wait: boolean;
+};
 type SamplingPayload = {
   sampling_sequence: Sequence;
   preflight: Preflight;
   hasPreflight: boolean;
+  calibrationAxes: Axis[];
+  hasCalibrationAxes: boolean;
   surveyFinish: SurveyFinish;
   hasSurveyFinish: boolean;
+  labMode: LabModeConfig;
+  hasLabMode: boolean;
 };
 type SavePayload = {
   sampling_sequence: Sequence;
-  pump_settings?: { preflight: Preflight };
+  pump_settings?: { preflight: Preflight; calibration_axes?: Axis[] };
   mapping_profile?: SurveyFinish;
+  lab_mode?: LabModeConfig;
 };
 type Draft = {
   steps: Step[];
   loops: string;
   infinite: boolean;
+  calibrationAxes: Axis[];
   oilAxis: Axis | "";
   separationTurns: string;
   separationRpm: string;
   reactionLagS: string;
   tailFlushMarginS: string;
   tailFlushRpm: string;
+  labEnabled: boolean;
+  labDataSource: "real" | "simulated";
+  labBypassPidWait: boolean;
 };
 
 const defaultPreflight: Preflight = {
@@ -62,6 +77,11 @@ const defaultSurveyFinish: SurveyFinish = {
   survey_reaction_lag_s: 0,
   survey_tail_flush_margin_s: 5,
   survey_tail_flush_rpm: 0,
+};
+const defaultLabMode: LabModeConfig = {
+  enabled: false,
+  data_source: "simulated",
+  bypass_pid_wait: true,
 };
 
 function readConfig(result: unknown): SamplingPayload {
@@ -77,6 +97,24 @@ function readConfig(result: unknown): SamplingPayload {
     throw new Error("船端返回的采样配置无效");
   }
   const pumpSettings = isConfig(root.pump_settings) ? root.pump_settings : null;
+  const hasCalibrationAxes = Boolean(
+    pumpSettings && "calibration_axes" in pumpSettings,
+  );
+  const calibrationAxes = hasCalibrationAxes
+    ? normalizeCalibrationAxes(pumpSettings?.calibration_axes)
+    : [...axes];
+  const rawLabMode = isConfig(root.lab_mode) ? root.lab_mode : null;
+  const hasLabMode = Boolean(rawLabMode);
+  const rawDataSource = String(rawLabMode?.data_source ?? "simulated")
+    .trim()
+    .toLowerCase();
+  const labMode: LabModeConfig = rawLabMode
+    ? {
+        enabled: Boolean(rawLabMode.enabled),
+        data_source: rawDataSource === "real" ? "real" : "simulated",
+        bypass_pid_wait: rawLabMode.bypass_pid_wait !== false,
+      }
+    : { ...defaultLabMode };
   const rawPreflight =
     pumpSettings && isConfig(pumpSettings.preflight)
       ? pumpSettings.preflight
@@ -127,8 +165,12 @@ function readConfig(result: unknown): SamplingPayload {
       sampling_sequence: { steps, loop_count },
       preflight: { ...defaultPreflight },
       hasPreflight: false,
+      calibrationAxes,
+      hasCalibrationAxes,
       surveyFinish,
       hasSurveyFinish,
+      labMode,
+      hasLabMode,
     };
   }
   const oil_axis =
@@ -158,8 +200,12 @@ function readConfig(result: unknown): SamplingPayload {
     sampling_sequence: { steps, loop_count },
     preflight: { oil_axis, separation_turns, separation_rpm },
     hasPreflight: true,
+    calibrationAxes,
+    hasCalibrationAxes,
     surveyFinish,
     hasSurveyFinish,
+    labMode,
+    hasLabMode,
   };
 }
 
@@ -168,12 +214,16 @@ function toDraft(payload: SamplingPayload): Draft {
     steps: payload.sampling_sequence.steps,
     loops: String(payload.sampling_sequence.loop_count || 1),
     infinite: payload.sampling_sequence.loop_count === 0,
+    calibrationAxes: [...payload.calibrationAxes],
     oilAxis: payload.preflight.oil_axis ?? "",
     separationTurns: String(payload.preflight.separation_turns),
     separationRpm: String(payload.preflight.separation_rpm),
     reactionLagS: String(payload.surveyFinish.survey_reaction_lag_s),
     tailFlushMarginS: String(payload.surveyFinish.survey_tail_flush_margin_s),
     tailFlushRpm: String(payload.surveyFinish.survey_tail_flush_rpm),
+    labEnabled: payload.labMode.enabled,
+    labDataSource: payload.labMode.data_source,
+    labBypassPidWait: payload.labMode.bypass_pid_wait,
   };
 }
 
@@ -286,6 +336,17 @@ function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
   ) {
     throw new Error("走航收尾油相转速须为 0（沿用间隔转速）或 0.1 至 20 RPM");
   }
+  const calibration_axes = axes.filter((axis) =>
+    draft.calibrationAxes.includes(axis),
+  );
+  if (!calibration_axes.length) {
+    throw new Error("至少选择一个归零参与轴");
+  }
+  const labMode: LabModeConfig = {
+    enabled: draft.labEnabled,
+    data_source: draft.labDataSource,
+    bypass_pid_wait: draft.labBypassPidWait,
+  };
   const preflight: Preflight = {
     oil_axis,
     separation_turns,
@@ -296,16 +357,29 @@ function toSaveBody(draft: Draft, loaded: SamplingPayload): SavePayload {
     survey_tail_flush_margin_s,
     survey_tail_flush_rpm,
   };
+  const includeCalibrationAxes =
+    loaded.hasCalibrationAxes ||
+    configJSON(calibration_axes) !== configJSON(loaded.calibrationAxes);
   const includePreflight =
     loaded.hasPreflight ||
     configJSON(preflight) !== configJSON(loaded.preflight);
   const includeSurveyFinish =
     loaded.hasSurveyFinish ||
     configJSON(surveyFinish) !== configJSON(loaded.surveyFinish);
+  const includeLabMode =
+    loaded.hasLabMode || configJSON(labMode) !== configJSON(loaded.labMode);
+  const pumpSettingsBody: { preflight: Preflight; calibration_axes?: Axis[] } | undefined =
+    includePreflight || includeCalibrationAxes
+      ? {
+          preflight,
+          ...(includeCalibrationAxes ? { calibration_axes } : {}),
+        }
+      : undefined;
   return {
     sampling_sequence: { steps, loop_count },
-    ...(includePreflight ? { pump_settings: { preflight } } : {}),
+    ...(pumpSettingsBody ? { pump_settings: pumpSettingsBody } : {}),
     ...(includeSurveyFinish ? { mapping_profile: surveyFinish } : {}),
+    ...(includeLabMode ? { lab_mode: labMode } : {}),
   };
 }
 
@@ -354,11 +428,17 @@ export function useSamplingConfig(s: Snapshot) {
       (!sent.pump_settings ||
         (payload.hasPreflight &&
           configJSON(payload.preflight) ===
-            configJSON(sent.pump_settings.preflight))) &&
+            configJSON(sent.pump_settings.preflight) &&
+          (!sent.pump_settings.calibration_axes ||
+            configJSON(payload.calibrationAxes) ===
+              configJSON(sent.pump_settings.calibration_axes)))) &&
       (!sent.mapping_profile ||
         (payload.hasSurveyFinish &&
           configJSON(payload.surveyFinish) ===
             configJSON(sent.mapping_profile))) &&
+      (!sent.lab_mode ||
+        (payload.hasLabMode &&
+          configJSON(payload.labMode) === configJSON(sent.lab_mode))) &&
       configJSON(payload.sampling_sequence) ===
         configJSON(sent.sampling_sequence);
     if (!retain || verified) setDraft(toDraft(payload));
@@ -411,6 +491,7 @@ export function useSamplingConfig(s: Snapshot) {
 
   return {
     draft: visibleDraft,
+    loadedCalibrationAxes: sameVessel && loaded?.payload.hasCalibrationAxes ? loaded.payload.calibrationAxes : null,
     ready,
     busy,
     notice:
@@ -721,6 +802,80 @@ export default function SamplingConfiguration({
                   ).toFixed(1)} 秒；转速 0 沿用间隔转速`
                 : "0 秒跳过；大于 0 时走航结束原地停船并完成当前循环后仅运行油相泵将尾部液滴推至检测窗"}
             </span>
+          </div>
+          <div className="sampling-preflight">
+            <div className="sampling-axis-picker">
+              <span>默认归零参与轴</span>
+              <div className="sampling-axis-checks" role="group" aria-label="默认归零参与轴">
+                {axes.map((axis) => {
+                  const checked = draft.calibrationAxes.includes(axis);
+                  return (
+                    <label key={axis} className="checkbox">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = e.target.checked
+                            ? axes.filter((item) => item === axis || draft.calibrationAxes.includes(item))
+                            : draft.calibrationAxes.filter((item) => item !== axis);
+                          edit({ ...draft, calibrationAxes: next });
+                        }}
+                      />
+                      {axis} 轴
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+            <span className="caption">
+              取消未安装电机的空置轴（如 X 轴），避免归零触发 SENSOR_ERR
+            </span>
+          </div>
+          <div className="sampling-preflight">
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={draft.labEnabled}
+                onChange={(e) =>
+                  edit({ ...draft, labEnabled: e.target.checked })
+                }
+              />
+              启用实验模式（lab_mode）
+            </label>
+            <label className="ros-config-field">
+              实验数据源
+              <select
+                value={draft.labDataSource}
+                onChange={(e) =>
+                  edit({
+                    ...draft,
+                    labDataSource: e.target.value === "real" ? "real" : "simulated",
+                  })
+                }
+              >
+                <option value="real">真机硬件数据（real）</option>
+                <option value="simulated">模拟数据（simulated）</option>
+              </select>
+            </label>
+            <label className="checkbox">
+              <input
+                type="checkbox"
+                checked={draft.labBypassPidWait}
+                onChange={(e) =>
+                  edit({ ...draft, labBypassPidWait: e.target.checked })
+                }
+              />
+              实验手动单采跳过 PID 等待
+            </label>
+            {draft.labEnabled && draft.labDataSource === "simulated" ? (
+              <p className="payload-mode-notice" role="status">
+                注意：当前为模拟数据源（simulated），走航 31015 将跳过真实泵组与预准备直接完成。实船或真机预准备测试请关闭实验模式，或切为真机硬件数据（real）。
+              </p>
+            ) : (
+              <span className="caption">
+                实船走航建议关闭实验模式；仅台架虚拟航行时按需开启
+              </span>
+            )}
           </div>
           <div className="sampling-steps">
             <div className="sampling-step-list">

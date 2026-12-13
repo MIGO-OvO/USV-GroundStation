@@ -1,5 +1,6 @@
 import type {
   Snapshot,
+  PumpAxis,
   RequestRecord,
   MissionDraft,
   MissionKind,
@@ -104,6 +105,45 @@ export function effectiveMissionKind(draft: MissionDraft): MissionKind {
   }
   return "waypoint_sampling";
 }
+export const PUMP_AXES: readonly PumpAxis[] = ["X", "Y", "Z", "A"];
+export function normalizeCalibrationAxes(value: unknown): PumpAxis[] {
+  const rawList = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.split("")
+      : [];
+  const chosen = new Set<PumpAxis>();
+  for (const item of rawList) {
+    if (typeof item !== "string") continue;
+    const upper = item.trim().toUpperCase();
+    if (PUMP_AXES.includes(upper as PumpAxis)) {
+      chosen.add(upper as PumpAxis);
+    }
+  }
+  const ordered = PUMP_AXES.filter((axis) => chosen.has(axis));
+  return ordered.length ? ordered : [...PUMP_AXES];
+}
+export function encodeCalibrationAxesMask(axes?: readonly PumpAxis[]): number {
+  const normalized = normalizeCalibrationAxes(axes);
+  return normalized.reduce((mask, axis) => {
+    const bit = PUMP_AXES.indexOf(axis);
+    return bit >= 0 ? mask | (1 << bit) : mask;
+  }, 0);
+}
+export function formatCalibrationAxes(axes?: readonly PumpAxis[]): string {
+  return normalizeCalibrationAxes(axes).join(" / ");
+}
+export const PREFLIGHT_STEPS = [
+  { key: "spectro_start", label: "启动分光" },
+  { key: "checking", label: "检查设备" },
+  { key: "homing", label: "泵组归零" },
+  { key: "compensating", label: "管路补偿" },
+  { key: "separating", label: "油相分离" },
+  { key: "injection", label: "进样准备" },
+  { key: "spectro_wait", label: "分光与基线" },
+  { key: "verifying", label: "信号校验" },
+  { key: "complete", label: "走航就绪" },
+] as const;
 export const preflightPhaseNames: Record<string, string> = {
   spectro_start: "启动分光",
   checking: "检查设备",

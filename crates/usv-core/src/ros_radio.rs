@@ -80,6 +80,7 @@ pub fn allowed(method: &str, path: &str) -> bool {
                 | "/api/manual/status"
                 | "/api/hardware/config"
                 | "/api/hardware/serial-ports"
+                | "/api/lab/config"
                 | "/api/diagnostics/link"
                 | "/api/diagnostics/system"
                 | "/api/diagnostics/events"
@@ -107,6 +108,7 @@ pub fn allowed(method: &str, path: &str) -> bool {
                 | "/api/hardware/config"
                 | "/api/hardware/test-pump-port"
                 | "/api/hardware/apply"
+                | "/api/lab/config"
                 | "/api/diagnostics/link/reconnect"
         ),
         _ => false,

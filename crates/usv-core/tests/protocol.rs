@@ -1504,3 +1504,63 @@ fn standard_ack_after_fast_single_step_usve1_records_on_latest_only() {
     assert_eq!(obs.at_ms, 10090);
     assert_eq!(obs.result, 0);
 }
+
+#[test]
+fn calibrate_31014_axis_bitmask_allows_uncalibrated_skipped_axes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    e.telemetry.put("PUMP_X", -1.0, 100, 191);
+    e.telemetry.put("PUMP_Y", 12.0, 100, 191);
+    e.telemetry.put("PUMP_Z", 34.0, 100, 191);
+    e.telemetry.put("PUMP_A", 56.0, 100, 191);
+
+    // Mask 14 = Y/Z/A skips uncalibrated X.
+    assert!(e.payload_gate_with_params(31014, [14.0, 0.0], 100).is_ok());
+    // Default action readiness (param1 = 0) stays enabled when at least one axis is calibrated.
+    assert!(e.payload_gate(31014, 100).is_ok());
+    // Requesting X explicitly (mask 1) must still fail when X is uncalibrated.
+    assert!(e.payload_gate_with_params(31014, [1.0, 0.0], 100).is_err());
+    // Invalid bitmask is rejected.
+    assert!(e.payload_gate_with_params(31014, [16.0, 0.0], 100).is_err());
+}
+
+#[test]
+fn underway_lab_preflight_only_test_completes_without_arm_or_auto() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    e.telemetry.put("USV_STAT", 0.0, 100, 191);
+    e.telemetry.put("armed", 0.0, 100, 1);
+    e.telemetry.put("mode", 0.0, 100, 1);
+    // Note: no uploaded/verified survey mission is required for preflight-only test.
+    let res = e
+        .intent(
+            Intent::Payload {
+                command: 31015,
+                param1: 0.0,
+                param2: 1.0,
+                confirmed: true,
+            },
+            100,
+        )
+        .unwrap();
+    let id = res["request_id"].as_str().unwrap().to_string();
+    let u = e.snapshot(100).underway_autostart.unwrap();
+    assert_eq!(u.stage, UnderwayStage::Preparing);
+    assert!(u.preflight_only);
+
+    ingest_event(&mut e, &id, "request", "accepted", 1, 110);
+    e.telemetry.put("USV_STAT", 8.0, 115, 191);
+    e.tick(115);
+    assert_eq!(
+        e.snapshot(115).underway_autostart.unwrap().stage,
+        UnderwayStage::Preparing
+    );
+
+    e.telemetry.put("USV_STAT", 14.0, 120, 191);
+    e.tick(120);
+    let snap = e.snapshot(120);
+    let done = snap.underway_autostart.unwrap();
+    assert_eq!(done.stage, UnderwayStage::Done);
+    assert!(done.preflight_only);
+    assert!(snap.flight_requests.is_empty());
+}

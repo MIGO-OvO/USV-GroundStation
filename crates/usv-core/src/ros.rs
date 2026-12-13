@@ -147,6 +147,7 @@ impl RosClient {
             "/api/config",
             "/api/calibration/offsets",
             "/api/manual/status",
+            "/api/lab/config",
             "/api/map/config",
             "/api/map/cache/stats",
             "/api/map/offline-mode",
@@ -190,6 +191,7 @@ impl RosClient {
         if ![
             "/api/config",
             "/api/calibration/offsets",
+            "/api/lab/config",
             "/api/map/offline-mode",
             "/api/map/cache/prewarm",
             "/api/map/cache/prewarm/stop",
