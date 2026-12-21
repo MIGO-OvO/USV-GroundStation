@@ -165,6 +165,18 @@ it("displays draining_loop and flushing_oil states for active 31015 survey reque
   s.requests[0].event!.state = "flushing_oil";
   view.rerender(<SamplingProgress s={s} />);
   expect(screen.getByText("连续走航 · 原地油相推送")).toBeInTheDocument();
+  Object.assign(s.requests[0].event!, { state: "running", drain_phase: "flushing_oil", flush_remaining_s: 62 });
+  s.telemetry.fields.mode = { ...s.telemetry.fields.USV_STAT, value: 5 };
+  s.now_ms = 1000;
+  view.rerender(<SamplingProgress s={s} />);
+  expect(screen.getByRole("status")).toHaveTextContent("LOITER 驻留 · 剩余 1:01");
+  s.now_ms = 6000;
+  view.rerender(<SamplingProgress s={s} />);
+  expect(screen.getByRole("status")).toHaveTextContent("驻留未确认 · 等待船端更新");
+  s.now_ms = 2000;
+  s.requests[0].event!.flush_remaining_s = 1;
+  view.rerender(<SamplingProgress s={s} />);
+  expect(screen.getByRole("status")).toHaveTextContent("等待停泵确认");
 });
 
 it("renders PreflightPipeline stages for underway preflight, active phase, and waiting_gps pause", () => {

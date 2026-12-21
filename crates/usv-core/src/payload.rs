@@ -369,6 +369,12 @@ pub fn apply_event(
     if event.seq < r.seq || (event.seq == r.seq && !recover_same_seq) {
         return Err("USVE1 序号重复或倒退".into());
     }
+    if r.command == 31015 && event.phase == "terminal" && event.reason == "mission_complete"
+        && r.event.as_ref().is_some_and(|previous| previous.phase == "progress"
+            && !previous.attempt_id.is_empty() && previous.attempt_id != event.attempt_id)
+    {
+        return Err("走航终态与当前采样执行编号不一致".into());
+    }
     let next_survey = r.command == 31015
         && r.event.as_ref().is_some_and(|e| {
             e.phase == "terminal" && e.outcome == "succeeded" && e.attempt_id != event.attempt_id
@@ -443,7 +449,9 @@ pub fn apply_event(
             "cancelled" => RequestState::Cancelled,
             _ => RequestState::Failed,
         };
-        if !(r.command == 31015 && event.outcome == "succeeded") {
+        if r.command != 31015 || event.outcome != "succeeded"
+            || matches!(event.reason.as_str(), "mission_complete" | "survey_completed")
+        {
             r.end_status_seq = Some(status_seq);
         }
     }
@@ -463,6 +471,10 @@ pub fn sync_tasks(records: &mut [RequestRecord], t: &Telemetry, now: u64, clock:
         let running = task_running_status(r.command, status);
         if running && r.attempts > 0 {
             r.observed_running = true;
+        }
+        // A transient idle update can overtake the fragmented survey terminal event.
+        if r.command == 31015 && r.end_status_seq.is_none() && r.state != RequestState::Unknown {
+            continue;
         }
         if [0.0, 9.0, 12.0, 13.0].contains(&status)
             && !r.cleanup_failed

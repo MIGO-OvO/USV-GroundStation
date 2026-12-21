@@ -3,6 +3,7 @@ import { array, object, unpack } from "./backend";
 import {
   PREFLIGHT_STEPS,
   activeTaskRequest,
+  surveyFinish,
   field,
   number,
   preflightPhaseNames,
@@ -88,8 +89,8 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
             : -1;
   const request = activeTaskRequest(s);
   const phase = status === 8 ? request?.event?.preflight_phase : undefined;
-  const drainState =
-    request?.command === 31015 ? request?.event?.state : undefined;
+  const finish = surveyFinish(s);
+  const drainState = finish?.phase;
   const loopTotal = s.payload_online ? field(s, "USV_LTOT") : null;
   const isContinuousSurvey =
     status === 14 && (loopTotal === 0 || loopTotal === null);
@@ -118,6 +119,9 @@ export function SamplingProgress({ s }: { s: Snapshot }) {
           {phase && ` · ${preflightPhaseNames[phase] ?? phase}`}
         </span>
       </div>
+      {finish && <div className="payload-live-strip" role="status">
+        <span>{[finish.loiter, finish.timing].filter(Boolean).join(" · ")}</span>
+      </div>}
       <ol className="sampling-stages">
         {stages.map(({ label, icon: Icon }, index) => (
           <li key={label} aria-current={current === index ? "step" : undefined}>
@@ -164,6 +168,7 @@ export function PreflightPipeline({ s }: { s: Snapshot }) {
     Boolean(preflightFailed);
   if (!show) return null;
 
+  const finish = surveyFinish(s);
   const waitingGps = underway?.stage === "waiting_gps";
   const hasExecutionEvidence = Boolean(latest31015?.event?.attempt_id?.trim());
   const skipped =
@@ -199,7 +204,7 @@ export function PreflightPipeline({ s }: { s: Snapshot }) {
         <span
           className={`sampling-state ${failed ? "error" : waitingGps ? "warn" : ""}`}
         >
-          {underway?.detail ||
+          {(finish && "正在收尾") || underway?.detail ||
             (skipped
               ? "船端未执行真实预准备（请检查船端采样控制器状态）"
               : hasExecutionEvidence && stat === 14

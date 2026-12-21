@@ -592,6 +592,17 @@ impl Engine {
         if mode.is_none() && self.telemetry.get("armed", now) != Some(0.0) {
             return Err("等待新鲜的推进上锁状态".into());
         }
+        if mode == Some(11) && self.records.iter().any(|r| {
+            r.command == 31015 && !r.retired && r.generation == self.telemetry.generation
+                && r.event.as_ref().is_some_and(|e| e.phase == "progress" &&
+                    matches!(e.details.get("drain_phase").or_else(|| e.details.get("state")).and_then(|v| v.as_str()),
+                             Some("draining_loop" | "flushing_oil")))
+        }) {
+            return Err("走航正在收尾，请等待停泵确认".into());
+        }
+        if mode == Some(11) && self.telemetry.get("armed", now) != Some(1.0) {
+            return Err("推进未解锁，无法返航".into());
+        }
         if matches!(mode, Some(5 | 10 | 11)) && !self.gps_ready(now) {
             return Err("等待新鲜 GPS 定位及位置".into());
         }
@@ -866,6 +877,18 @@ impl Engine {
         self.persist();
         Ok(id)
     }
+    fn cancel_queued_rtl(&mut self) {
+        self.queue.retain(|p| {
+            if p.offset == 0 && let Tag::Flight(id) = &p.tag
+                && let Some(r) = self.flight.iter_mut().find(|r| &r.id == id)
+                && r.desired_field.as_deref() == Some("mode") && r.desired_value == Some(11.0)
+            {
+                r.state = "cancelled".into();
+                return false;
+            }
+            true
+        });
+    }
     pub(crate) fn create_flight(
         &mut self,
         command: u16,
@@ -1008,6 +1031,10 @@ impl Engine {
                     return Err("操作员尚未确认解锁/上锁".into());
                 }
                 self.nav_gate(None, armed, now)?;
+                if !armed {
+                    self.cancel_queued_rtl();
+                    self.cancel_underway("操作员上锁，已取消走航自动控制", now);
+                }
                 self.create_flight(
                     400,
                     [if armed { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -1025,13 +1052,16 @@ impl Engine {
                 if ![0, 4, 5, 10, 11, 12].contains(&mode) {
                     return Err("此 ArduRover 模式未开放".into());
                 }
-                if mode != 10 {
-                    self.cancel_underway("操作员手动切换模式，自动起航/返航已取消", now);
-                }
                 if mode == 10 {
                     self.auto_gate(now)?;
                 } else {
                     self.nav_gate(Some(mode), true, now)?;
+                }
+                if mode != 11 {
+                    self.cancel_queued_rtl();
+                }
+                if mode != 10 {
+                    self.cancel_underway("操作员手动切换模式，自动起航/返航已取消", now);
                 }
                 self.create_flight(
                     176,
@@ -1131,6 +1161,7 @@ impl Engine {
                 if !confirmed {
                     return Err("操作员尚未确认停止任务".into());
                 }
+                self.cancel_queued_rtl();
                 self.cancel_underway("操作员停止任务，自动起航/返航已取消", now);
                 self.nav_gate(Some(4), false, now)?;
                 self.mission.abort("操作员停止任务传输");
@@ -1307,6 +1338,7 @@ impl Engine {
                 (30, 200000.0),
                 (33, 200000.0),
                 (42, 1000000.0),
+                (62, 1000000.0),
                 (74, 500000.0),
             ] {
                 let _ = self.enqueue(
@@ -1768,6 +1800,10 @@ impl Engine {
             );
         }
         if self.was_payload_online && !payload_online && self.telemetry.connected(now) {
+            if self.underway.as_ref().is_some_and(|u| u.stage == UnderwayStage::ReturningHome) {
+                self.cancel_queued_rtl();
+            }
+            self.cancel_underway("载荷断链，已取消走航自动控制", now);
             for r in self
                 .records
                 .iter_mut()
@@ -2112,7 +2148,7 @@ impl Engine {
                 auto: auto_reason.is_none(),
                 auto_reason,
                 manual: self.nav_gate(Some(0), true, now).is_ok(),
-                rtl: connected && unlocked && gps,
+                rtl: self.nav_gate(Some(11), true, now).is_ok(),
                 mission_start: connected
                     && unlocked
                     && gps

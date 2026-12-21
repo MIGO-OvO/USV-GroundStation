@@ -171,7 +171,35 @@ export function activeTaskRequest(s: Snapshot): RequestRecord | undefined {
         [31010, 31014, 31015].includes(r.command),
     );
 }
+export function surveyFinish(s: Snapshot) {
+  if (!s.payload_online) return null;
+  const r = [...s.requests].reverse().find((r) => r.command === 31015);
+  if (!r || r.retired || r.state !== "executing" || r.clock_id !== s.clock_id ||
+      r.generation !== s.telemetry.generation || r.event?.phase !== "progress") return null;
+  const phase = r.event.drain_phase ?? r.event.state;
+  if (phase !== "flushing_oil" && phase !== "draining_loop") return null;
+  const seconds = r.event.flush_remaining_s;
+  const known = typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0;
+  const last = [...r.timeline].reverse().find((stage) => stage.name === "progress" && stage.clock_id === s.clock_id);
+  const age = last ? Math.max(0, s.now_ms - last.at_ms) : Infinity;
+  let timing = "";
+  if (phase === "draining_loop") {
+    if (known && seconds > 0) timing = `随后推送 ${Math.ceil(seconds)} 秒`;
+  } else if (!known || age > 5000) {
+    timing = "等待船端更新";
+  } else {
+    const left = Math.max(0, Math.ceil(seconds - age / 1000));
+    timing = left > 0
+      ? `剩余 ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`
+      : "等待停泵确认";
+  }
+  const mode = field(s, "mode");
+  const loiter = mode === 5 ? "LOITER 驻留" : mode === 4 ? "HOLD · 无位置保持" : "驻留未确认";
+  return { phase, timing, loiter };
+}
 export function requestLabel(r: RequestRecord) {
+  if (r.command === 31015 && r.event?.phase === "terminal" && r.event.outcome === "succeeded" &&
+      ["mission_complete", "survey_completed"].includes(r.event.reason)) return "走航已结束";
   return r.command === 31015 && r.event?.outcome === "succeeded" && !r.retired
     ? "走航采集中"
     : stateText[r.state];

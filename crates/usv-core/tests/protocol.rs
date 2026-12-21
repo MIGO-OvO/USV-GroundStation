@@ -973,6 +973,10 @@ fn underway_autostart_full_cycle_sets_home_auto_and_rtl_on_mission_complete() {
         UnderwayStage::Sailing
     );
 
+    e.telemetry.put("mode", 5.0, 145, 1);
+    e.telemetry.put("USV_STAT", 0.0, 146, 191);
+    e.tick(146);
+    assert!(!e.records.iter().find(|r| r.id == id).unwrap().retired);
     ingest_event_with_reason(&mut e, &id, "terminal", "succeeded", "mission_complete", 3, 150);
     e.tick(150);
     let u = e.snapshot(150).underway_autostart.unwrap();
@@ -985,8 +989,41 @@ fn underway_autostart_full_cycle_sets_home_auto_and_rtl_on_mission_complete() {
     e.tick(160);
     assert_eq!(
         e.snapshot(160).underway_autostart.unwrap().stage,
+        UnderwayStage::NavigatingHome
+    );
+    let mut text = [0u8; 50];
+    text[..19].copy_from_slice(b"Reached destination");
+    let reached = || MavMessage::STATUSTEXT(STATUSTEXT_DATA { text: text.into(), ..Default::default() }).into();
+    e.ingest(header(191), reached(), 165);
+    assert_eq!(e.snapshot(165).underway_autostart.unwrap().stage, UnderwayStage::NavigatingHome);
+    e.ingest(header(1), reached(), 170);
+    assert_eq!(
+        e.snapshot(170).underway_autostart.unwrap().stage,
         UnderwayStage::Done
     );
+}
+
+#[test]
+fn completion_and_rtl_require_fcu_evidence_and_armed_propulsion() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = setup_underway_engine(d.path(), 0.0, 5.0);
+    let rtl = || Intent::Mode { mode: 11, confirmed: true };
+    assert!(!e.snapshot(100).navigation.rtl);
+    assert!(e.intent(rtl(), 100).is_err());
+    e.telemetry.put("armed", 1.0, 101, 1);
+    e.telemetry.put("mode", 10.0, 101, 1);
+    let mut text = [0; 50];
+    text[..16].copy_from_slice(b"Mission Complete");
+    let done = || MavMessage::STATUSTEXT(STATUSTEXT_DATA { text: text.into(), ..Default::default() }).into();
+    e.ingest(header(191), done(), 102);
+    assert_eq!(e.telemetry.get("mission_complete", 102), None);
+    e.ingest(header(1), done(), 103);
+    assert_eq!(e.telemetry.get("mission_complete", 103), Some(1.0));
+    assert!(e.intent(rtl(), 104).is_ok());
+    assert!(e.intent(Intent::Mode { mode: 5, confirmed: true }, 105).is_ok());
+    assert_eq!(e.flight.iter().find(|f| f.desired_value == Some(11.0)).unwrap().state, "cancelled");
+    e.ingest(header(1), heartbeat(1), 105);
+    assert_eq!(e.telemetry.get("mission_complete", 105), None);
 }
 
 #[test]

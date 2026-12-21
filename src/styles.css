@@ -3222,6 +3222,7 @@ pre {
 }
 .survey-complete-strip {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -3230,6 +3231,13 @@ pre {
   border: 1px solid color-mix(in srgb, var(--success) 35%, var(--line));
   background: var(--success-soft);
   font-size: 12px;
+}
+.survey-complete-strip .button-row {
+  flex-wrap: wrap;
+}
+.payload-live-strip span {
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
 }
 .survey-complete-strip strong {
   display: block;

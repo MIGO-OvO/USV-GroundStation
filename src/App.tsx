@@ -34,6 +34,7 @@ import { useSamplingConfig } from "./SamplingConfiguration";
 import {
   SPEED_RATIO_PRESETS,
   activeTaskRequest,
+  surveyFinish,
   commands,
   effectiveMissionKind,
   encodeCalibrationAxesMask,
@@ -232,16 +233,10 @@ function Cockpit({
     (!latestSurvey ||
       !latestSurvey.receipt ||
       Boolean(latestSurvey.event?.attempt_id?.trim()));
-  const needsPayloadChecklist =
-    s.link === "connected" &&
-    (activeKind === "underway_survey" || activeKind === "waypoint_sampling") &&
-    (!s.mission.verified ||
-      !gpsReady ||
-      !spectroReady ||
-      !baselineReady ||
-      (activeKind === "underway_survey" && !surveyTrulyReady));
+  const finish = surveyFinish(s);
   const showSurveyDone =
-    latestSurvey &&
+    latestSurvey && latestSurvey.generation === s.telemetry.generation && latestSurvey.clock_id === s.clock_id &&
+    activeKind === "underway_survey" &&
     latestSurvey.retired &&
     latestSurvey.state === "succeeded" &&
     dismissedSurveyId !== latestSurvey.id &&
@@ -256,8 +251,26 @@ function Cockpit({
   const preflightLabel = preflightPhase
     ? `预准备 · ${preflightPhaseNames[preflightPhase] ?? preflightPhase}`
     : "预准备中";
-  const surveyDrainState =
-    latestSurvey && !latestSurvey.retired ? latestSurvey.event?.state : undefined;
+  const returnHome = () => void send(
+    { type: "mode", mode: 11, confirmed: true },
+    `无人船 ${s.telemetry.system_id} 将按飞控 RTL 设置驶向 HOME 或集结点。请确认返航航路畅通。`,
+  );
+  const rtlPending = latest?.desired_field === "mode" && latest.desired_value === 11 && ["created", "sent"].includes(latest.state);
+  const pointDone = mode === 10 && activeKind === "waypoint_sampling" && s.mission.verified &&
+    s.telemetry.fields.mission_complete?.value === 1;
+  const rtlDistance = field(s, "rtl_distance");
+  const arrived = mode === 11 && s.telemetry.fields.rtl_arrived?.value === 1;
+  const returning = mode === 11 || rtlPending;
+  const allowRtl = s.navigation.rtl && !returning && !finish;
+  const needsPayloadChecklist =
+    s.link === "connected" &&
+    (activeKind === "underway_survey" || activeKind === "waypoint_sampling") &&
+    !finish && !pointDone && !returning && !showSurveyDone &&
+    (!s.mission.verified ||
+      !gpsReady ||
+      !spectroReady ||
+      !baselineReady ||
+      (activeKind === "underway_survey" && !surveyTrulyReady));
   const latestPayloadReq = s.requests.at(-1);
   const abnormalReq =
     latestPayloadReq &&
@@ -297,10 +310,8 @@ function Cockpit({
       ? preflightLabel
       : status === 4
         ? "泵组归零校准中"
-        : surveyDrainState === "flushing_oil"
-          ? "收尾 · 原地油相推送"
-          : surveyDrainState === "draining_loop"
-            ? "收尾 · 完成当前循环"
+        : finish
+          ? [finish.phase === "flushing_oil" ? "油相推送" : "完成当前循环", finish.timing, finish.loiter].filter(Boolean).join(" · ")
             : status === 14
               ? `连续走航 · 循环 ${number(field(s, "USV_LOOP"), 0)}`
               : status !== null && [1, 2, 11].includes(status)
@@ -671,32 +682,25 @@ function Cockpit({
             )}
           </section>
 
-          {showSurveyDone && (
+          {(returning || pointDone || (showSurveyDone && !finish)) && (
             <div className="survey-complete-strip" role="status">
               <div>
-                <strong>连续走航已归档</strong>
-                <span>可在数据中心导出轨迹与原始光谱。</span>
+                <strong>{arrived ? "飞控已确认到达返航目标" : mode === 11 ? "RTL 返航中" : rtlPending ? "等待飞控确认 RTL" : pointDone ? "航点采样航线已完成" : "连续走航已结束"}</strong>
+                <span>{arrived ? "请核对船位与驻留状态" : mode === 11
+                  ? `${rtlDistance === null ? "" : `距目标 ${number(rtlDistance, 0)} 米 · `}等待飞控报告到达`
+                  : rtlPending ? "正在切换航行模式" : allowRtl ? "确认航路畅通后可返航" : "请检查推进解锁、定位和停止保护"}</span>
               </div>
               <div className="button-row">
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={onOpenDataCenter}
-                >
-                  导出数据
-                </button>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="关闭走航完成提示"
-                  onClick={() => setDismissedSurveyId(latestSurvey.id)}
-                >
-                  <X size={14} />
-                </button>
+                {mode === 11 ? (
+                  <button type="button" className="text-button" disabled={!s.navigation.loiter}
+                    onClick={() => void send({ type: "mode", mode: 5, confirmed: true }, "退出 RTL，在当前位置切换 LOITER 驻留。")}>切换驻留</button>
+                ) : !rtlPending && <button type="button" className="primary" disabled={!allowRtl} onClick={returnHome}>确认返航</button>}
+                {!returning && <button type="button" className="text-button" onClick={onOpenDataCenter}>导出数据</button>}
+                {!returning && showSurveyDone && <button type="button" className="icon-button" aria-label="关闭走航完成提示"
+                  onClick={() => setDismissedSurveyId(latestSurvey.id)}><X size={14} /></button>}
               </div>
             </div>
           )}
-
           <section className="ops-card">
             <div className="section-heading nav-card-head">
               <h2>航行控制</h2>
@@ -782,13 +786,9 @@ function Cockpit({
                 type="button"
                 className={`mode-rtl ${mode === 11 ? "mode-active" : ""}`}
                 aria-pressed={mode === 11}
-                disabled={!s.navigation.rtl}
-                onClick={() =>
-                  void send(
-                    { type: "mode", mode: 11, confirmed: true },
-                    `无人船 ${s.telemetry.system_id} 执行 RTL 返航。`,
-                  )
-                }
+                disabled={!allowRtl}
+                title={finish ? "等待走航收尾完成" : "按飞控 RTL 设置返航"}
+                onClick={returnHome}
               >
                 <span className="mode-code">RTL</span>{" "}
                 <small className="mode-zh">返航</small>

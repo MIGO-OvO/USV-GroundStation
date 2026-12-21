@@ -21,6 +21,7 @@ pub enum UnderwayStage {
     SwitchingAuto,
     Sailing,
     ReturningHome,
+    NavigatingHome,
     Done,
     Failed,
     Cancelled,
@@ -372,6 +373,12 @@ impl Engine {
                 }
             }
             UnderwayStage::Sailing => {
+                if self.telemetry.get("armed", now) == Some(0.0)
+                    || self.telemetry.get("mode", now).is_some_and(|m| !matches!(m, 5.0 | 10.0))
+                {
+                    self.cancel_underway("推进已上锁或航行模式已改变，取消自动返航", now);
+                    return;
+                }
                 let Some(r) = rec else {
                     return;
                 };
@@ -379,6 +386,13 @@ impl Engine {
                     return;
                 };
                 if event.outcome == "succeeded" && event.reason == "mission_complete" {
+                    if event.cleanup_failed || event.attempt_id.is_empty() || r.clock_id != self.clock_id
+                        || r.generation != self.telemetry.generation || r.state != RequestState::Succeeded
+                        || self.telemetry.get("mode", now).is_none() || !self.telemetry.payload_online(now)
+                    {
+                        self.cancel_underway("走航结束状态未核实，请确认船况后手动返航", now);
+                        return;
+                    }
                     if let Err(err) = self.nav_gate(Some(11), true, now) {
                         self.retry_or_fail_underway("自动 RTL 失败", err, now);
                         return;
@@ -438,7 +452,18 @@ impl Engine {
                     return;
                 }
                 if fr.state == "confirmed" {
-                    self.transition_underway(UnderwayStage::Done, "已自动返航 HOME", None, now);
+                    self.transition_underway(UnderwayStage::NavigatingHome, "RTL 返航中，等待飞控报告到达", None, now);
+                }
+            }
+            UnderwayStage::NavigatingHome => {
+                if self.telemetry.get("mode", now).is_some_and(|m| m != 11.0)
+                    || self.telemetry.get("armed", now) == Some(0.0)
+                {
+                    self.cancel_underway("已退出 RTL 或推进已上锁，返航中断", now);
+                } else if self.telemetry.get("mode", now) == Some(11.0)
+                    && self.telemetry.fields.get("rtl_arrived").is_some_and(|f| f.received_ms >= u.stage_ms)
+                {
+                    self.transition_underway(UnderwayStage::Done, "飞控已确认到达返航目标", None, now);
                 }
             }
             UnderwayStage::Done | UnderwayStage::Failed | UnderwayStage::Cancelled => {}

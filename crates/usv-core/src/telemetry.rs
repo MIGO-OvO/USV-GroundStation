@@ -145,6 +145,13 @@ impl Telemetry {
                 now,
                 h.component_id,
             );
+            if b.custom_mode != 11 {
+                self.fields.remove("rtl_arrived");
+                self.fields.remove("rtl_distance");
+            }
+            if b.custom_mode != 10 || self.get("mode", now) != Some(10.0) {
+                self.fields.remove("mission_complete");
+            }
             self.put("mode", b.custom_mode as f64, now, h.component_id);
             self.put(
                 "system_status",
@@ -263,7 +270,31 @@ impl Telemetry {
                 self.put("speed", b.groundspeed as f64, now, h.component_id);
                 self.put("heading", b.heading as f64, now, h.component_id);
             }
+            MavMessage::STATUSTEXT(b) if b.chunk_seq == 0 => {
+                if let Ok(text) = b.text.to_str() {
+                    let text = text.trim_end_matches('\0').trim();
+                    match self.get("mode", now) {
+                        Some(10.0) if text.eq_ignore_ascii_case("Mission Complete") => {
+                            self.put("mission_complete", 1.0, now, h.component_id);
+                        }
+                        Some(11.0) if text.eq_ignore_ascii_case("Reached destination") => {
+                            self.put("rtl_arrived", 1.0, now, h.component_id);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            MavMessage::NAV_CONTROLLER_OUTPUT(b) if self.get("mode", now) == Some(11.0) => {
+                self.put("rtl_distance", b.wp_dist as f64, now, h.component_id);
+            }
             MavMessage::MISSION_CURRENT(b) => {
+                if self.get("mode", now) == Some(10.0) {
+                    match b.mission_state as u8 {
+                        5 => self.put("mission_complete", 1.0, now, h.component_id),
+                        3 => { self.fields.remove("mission_complete"); }
+                        _ => {}
+                    }
+                }
                 self.put("mission_current", b.seq as f64, now, h.component_id);
             }
             MavMessage::MISSION_ITEM_REACHED(b) => {
