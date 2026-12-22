@@ -61,6 +61,7 @@ import PayloadWorkspace, {
   type SignalPoint,
 } from "./PayloadWorkspace";
 import Diagnostics from "./Diagnostics";
+import { useBenchSession } from "./BenchTest";
 import Settings from "./Settings";
 import WindowControls from "./WindowControls";
 import { prepareRecording, recordingKind } from "./recording";
@@ -939,6 +940,7 @@ function Cockpit({
 export default function App() {
   const { snapshot: s, error, send: backendSend } = useStation();
   const samplingConfig = useSamplingConfig(s);
+  const bench = useBenchSession(s);
   const [workspace, setWorkspace] = useState<Workspace>("cockpit");
   const [preferences, setPreferences] = useState<Preferences>(loadPreferences);
   const loadedShipAxesKey = samplingConfig.loadedCalibrationAxes
@@ -970,7 +972,7 @@ export default function App() {
     submissionGeneration.current += 1;
     setConfirmation(null);
     setBusy(false);
-  }, [s.link, s.telemetry.system_id, s.clock_id]);
+  }, [s.link, s.telemetry.system_id, s.telemetry.generation, s.clock_id]);
   const series = useSignals(s);
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
@@ -1043,7 +1045,13 @@ export default function App() {
                   ? "参数写入已提交，等待飞控回读"
                   : intent.type === "set_speed"
                     ? "在线调速命令已提交，等待飞控确认"
-                    : "操作已提交，等待设备回执",
+                    : intent.type === "motor_test"
+                      ? "已提交点动请求，等待飞控应答"
+                      : intent.type === "stop_motor_test"
+                        ? result.stop_queued
+                          ? "已提交台架停转请求"
+                          : "没有待停的台架脉冲，请核实实际输出"
+                        : "操作已提交，等待设备回执",
         failures.length > 0,
       );
     } catch (e) {
@@ -1063,6 +1071,7 @@ export default function App() {
     await execute(intent);
   };
   const openRequest = (id: string) => {
+    bench.setActive(false);
     setSelectedRequest(id);
     setWorkspace("diagnostics");
   };
@@ -1261,10 +1270,20 @@ export default function App() {
         )}
         {workspace === "diagnostics" && (
           <Diagnostics
+            bench={bench}
             s={s}
             preferences={preferences}
             selected={selectedRequest}
             onSelect={setSelectedRequest}
+            send={send}
+            onOpenParams={() => {
+              setWorkspace("settings");
+              window.setTimeout(() => {
+                document
+                  .getElementById("settings-fcu-params")
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" });
+              }, 80);
+            }}
             notify={notify}
           />
         )}

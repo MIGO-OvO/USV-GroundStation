@@ -15,6 +15,7 @@ import type {
   RequestRecord,
   Diagnostic,
   Notify,
+  SendIntent,
 } from "./types";
 import {
   commands,
@@ -26,6 +27,7 @@ import {
 import { call, useRos, unpack, object, native } from "./backend";
 import { Empty } from "./ui";
 import { useRosTransport } from "./rosAccess";
+import BenchTest, { type BenchSession } from "./BenchTest";
 
 interface AckEvidence {
   at_ms: number;
@@ -232,15 +234,27 @@ export default function Diagnostics({
   preferences,
   selected,
   onSelect,
+  send,
+  bench,
+  onOpenParams,
   notify,
 }: {
   s: Snapshot;
   preferences: Preferences;
   selected: string;
   onSelect: (id: string) => void;
+  send?: SendIntent;
+  bench?: BenchSession;
+  onOpenParams?: () => void;
   notify: Notify;
 }) {
-  const [tab, setTab] = useState<"local" | "jetson">("local");
+  const [tab, selectTab] = useState<"local" | "jetson" | "bench">(
+    bench?.active ? "bench" : "local",
+  );
+  function setTab(next: typeof tab) {
+    selectTab(next);
+    bench?.setActive(next === "bench");
+  }
   const transport = useRosTransport();
   const [filter, setFilter] = useState("");
   const [errors, setErrors] = useState(false);
@@ -331,9 +345,26 @@ export default function Diagnostics({
         >
           Jetson / ROS
         </button>
+        {bench && (
+          <button
+            className={tab === "bench" ? "active" : ""}
+            onClick={() => setTab("bench")}
+          >
+            推进台架测试
+          </button>
+        )}
       </div>
-      <div className="diagnostics-scroll">
-        {tab === "local" ? (
+      <div className="diagnostics-scroll" key={tab}>
+        {tab === "bench" && bench ? (
+          <BenchTest
+            session={bench}
+            key={bench.identity}
+            s={s}
+            send={send}
+            notify={notify}
+            onOpenParams={onOpenParams}
+          />
+        ) : tab === "local" ? (
           <>
             <div className="request-picker">
               <label>

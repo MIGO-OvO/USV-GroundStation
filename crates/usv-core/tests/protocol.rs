@@ -1737,3 +1737,238 @@ fn underway_rejects_skipped_preflight_when_stat_14_arrives_without_execution_evi
     let _stop = send(&mut e, 31016, 2_200);
     assert!(e.snapshot(2_200).underway_autostart.is_none());
 }
+
+#[test]
+fn telemetry_ingests_servo_rc_yawspeed_and_throttle() {
+    let mut t = Telemetry::default();
+    t.ingest(header(1), &heartbeat(1), 100, None);
+    t.ingest(
+        header(1),
+        &MavMessage::SERVO_OUTPUT_RAW(SERVO_OUTPUT_RAW_DATA {
+            servo1_raw: 1560,
+            servo3_raw: 1500,
+            ..Default::default()
+        })
+        .into(),
+        200,
+        None,
+    );
+    t.ingest(
+        header(1),
+        &MavMessage::RC_CHANNELS(RC_CHANNELS_DATA {
+            chan1_raw: 1498,
+            chan3_raw: 1625,
+            ..Default::default()
+        })
+        .into(),
+        200,
+        None,
+    );
+    t.ingest(
+        header(1),
+        &MavMessage::ATTITUDE(ATTITUDE_DATA {
+            yawspeed: std::f32::consts::FRAC_PI_4,
+            ..Default::default()
+        })
+        .into(),
+        200,
+        None,
+    );
+    t.ingest(
+        header(1),
+        &MavMessage::VFR_HUD(VFR_HUD_DATA {
+            throttle: 42,
+            ..Default::default()
+        })
+        .into(),
+        200,
+        None,
+    );
+    assert_eq!(t.get("servo1_raw", 200), Some(1560.0));
+    assert_eq!(t.get("servo3_raw", 200), Some(1500.0));
+    assert_eq!(t.get("rc1_raw", 200), Some(1498.0));
+    assert_eq!(t.get("rc3_raw", 200), Some(1625.0));
+    assert!((t.get("yawspeed", 200).unwrap() - 45.0).abs() < 1e-4);
+    assert_eq!(t.get("throttle", 200), Some(42.0));
+}
+
+#[test]
+fn motor_test_enforces_safety_gates_and_logs_fcu_statustext() {
+    let d = tempfile::tempdir().unwrap();
+    let mut e = prepared(d.path());
+    e.telemetry.put("mode", 0.0, 100, 1);
+
+    // Unconfirmed rejected
+    assert!(
+        e.intent(
+            Intent::MotorTest {
+                generation: e.telemetry.generation,
+                side: "left".into(),
+                pwm: 1550,
+                duration_s: 1.2,
+                allow_full_range: false,
+                confirmed: false,
+            },
+            100,
+        )
+        .is_err()
+    );
+    // Out-of-safe-range rejected unless allow_full_range=true
+    assert!(
+        e.intent(
+            Intent::MotorTest {
+                generation: e.telemetry.generation,
+                side: "left".into(),
+                pwm: 1800,
+                duration_s: 1.2,
+                allow_full_range: false,
+                confirmed: true,
+            },
+            100,
+        )
+        .is_err()
+    );
+    // AUTO mode rejected
+    e.telemetry.put("mode", 10.0, 110, 1);
+    assert!(
+        e.intent(
+            Intent::MotorTest {
+                generation: e.telemetry.generation,
+                side: "left".into(),
+                pwm: 1550,
+                duration_s: 1.2,
+                allow_full_range: false,
+                confirmed: true,
+            },
+            110,
+        )
+        .is_err()
+    );
+    // Emergency latch rejected
+    e.telemetry.put("mode", 0.0, 120, 1);
+    e.safety.emergency_latched = true;
+    assert!(
+        e.intent(
+            Intent::MotorTest {
+                generation: e.telemetry.generation,
+                side: "left".into(),
+                pwm: 1550,
+                duration_s: 1.2,
+                allow_full_range: false,
+                confirmed: true,
+            },
+            120,
+        )
+        .is_err()
+    );
+    e.safety.emergency_latched = false;
+
+    // Valid command in MANUAL creates DO_MOTOR_TEST (209) flight request
+    let res = e
+        .intent(
+            Intent::MotorTest {
+                generation: e.telemetry.generation,
+                side: "right".into(),
+                pwm: 1800,
+                duration_s: 1.5,
+                allow_full_range: true,
+                confirmed: true,
+            },
+            130,
+        )
+        .unwrap();
+    assert!(res["request_id"].as_str().is_some());
+    assert_eq!(e.flight.last().unwrap().command, 209);
+
+    // FCU STATUSTEXT (component_id=1) is captured in diagnostics
+    let mut txt = [0u8; 50];
+    let raw_msg = b"Motor Test: Safety switch";
+    txt[..raw_msg.len()].copy_from_slice(raw_msg);
+    e.ingest(
+        header(1),
+        MavMessage::STATUSTEXT(STATUSTEXT_DATA {
+            text: txt.into(),
+            severity: MavSeverity::MAV_SEVERITY_CRITICAL,
+            ..Default::default()
+        })
+        .into(),
+        140,
+    );
+    assert!(e.snapshot(140).diagnostics.iter().any(|diag| {
+        diag.kind == "fcu_statustext"
+            && diag.detail["text"].as_str() == Some("Motor Test: Safety switch")
+    }));
+}
+
+#[test]
+fn motor_test_and_stop_transmit_exact_command_long_over_wire() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    use usv_core::station::Station;
+
+    let d = tempfile::tempdir().unwrap();
+    let station = Station::start(d.path()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    station
+        .dispatch(Intent::Connect {
+            config: ConnectionConfig::Tcp {
+                host: "127.0.0.1".into(),
+                port,
+            },
+            target_system: Some(1),
+        })
+        .unwrap();
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+    let hb_bytes = wire::encode(header(1), &heartbeat(1)).unwrap();
+    peer.write_all(&hb_bytes).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if station.snapshot().unwrap().link == "connected" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(station.snapshot().unwrap().link, "connected");
+
+    station
+        .dispatch(Intent::MotorTest {
+            generation: station.snapshot().unwrap().telemetry.generation,
+            side: "left".into(),
+            pwm: 1560,
+            duration_s: 1.2,
+            allow_full_range: false,
+            confirmed: true,
+        })
+        .unwrap();
+    let mut decoder = wire::Decoder::default();
+    let mut buf = [0u8; 4096];
+    let mut motor_cmds = vec![];
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(3) && motor_cmds.len() < 2 {
+        let n = peer.read(&mut buf).unwrap();
+        assert_ne!(n, 0);
+        for (_, msg) in decoder.push(&buf[..n]) {
+            if let WireMessage::Command(commands::MavMessage::COMMAND_LONG(c)) = msg
+                && c.command == 209
+            {
+                motor_cmds.push((c.param1, c.param2, c.param3, c.param4));
+                if motor_cmds.len() == 1 {
+                    assert_eq!(
+                        station.dispatch(Intent::StopMotorTest).unwrap()["stop_queued"],
+                        true
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(
+        motor_cmds,
+        [(3.0, 1.0, 1560.0, 1.2), (3.0, 1.0, 1500.0, 0.0)]
+    );
+}

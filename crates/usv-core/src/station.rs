@@ -22,6 +22,13 @@ use std::{
 };
 
 pub const SENDER: (u8, u8) = (254, 190);
+pub const MOTOR_TEST_THROTTLE_LEFT: f32 = 3.0;
+pub const MOTOR_TEST_THROTTLE_RIGHT: f32 = 4.0;
+pub const MOTOR_TEST_PWM_SAFE_MIN: u16 = 1300;
+pub const MOTOR_TEST_PWM_SAFE_MAX: u16 = 1700;
+pub const MOTOR_TEST_PWM_FULL_MIN: u16 = 1050;
+pub const MOTOR_TEST_PWM_FULL_MAX: u16 = 1950;
+pub const MOTOR_TEST_MAX_DURATION_S: f32 = 5.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -67,6 +74,8 @@ pub enum Intent {
         names: Vec<String>,
     },
     SetParam {
+        #[serde(default)]
+        bench_generation: Option<u64>,
         name: String,
         value: f64,
         confirmed: bool,
@@ -75,6 +84,16 @@ pub enum Intent {
         speed_mps: f32,
         confirmed: bool,
     },
+    MotorTest {
+        generation: u64,
+        side: String,
+        pwm: u16,
+        duration_s: f32,
+        #[serde(default)]
+        allow_full_range: bool,
+        confirmed: bool,
+    },
+    StopMotorTest,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SafetyState {
@@ -152,6 +171,7 @@ enum Tag {
     RosRadio,
     Payload(String),
     Flight(String),
+    MotorStop,
     Mission,
     ParamList,
     ParamRead(String),
@@ -191,6 +211,8 @@ pub struct Engine {
     decoder: wire::Decoder,
     assembler: Reassembler,
     queue: VecDeque<Packet>,
+    motor_test_until: u64,
+    last_link_loss: u64,
     sequence: u8,
     last_heartbeat: u64,
     reconnect_at: u64,
@@ -279,6 +301,8 @@ impl Engine {
             decoder: wire::Decoder::default(),
             assembler: Reassembler::default(),
             queue: VecDeque::new(),
+            motor_test_until: 0,
+            last_link_loss: 0,
             sequence: 0,
             last_heartbeat: 0,
             reconnect_at: 0,
@@ -1079,6 +1103,7 @@ impl Engine {
                 }
                 self.cancel_underway("操作员急停，自动起航/返航已取消", now);
                 self.nav_gate(None, false, now)?;
+                self.motor_test_until = 0;
                 self.safety = SafetyState {
                     emergency_latched: true,
                     outputs_unknown: true,
@@ -1196,6 +1221,7 @@ impl Engine {
                 Ok(json!({"reading":names.len()}))
             }
             Intent::SetParam {
+                bench_generation,
                 name,
                 value,
                 confirmed,
@@ -1207,6 +1233,14 @@ impl Engine {
                     return Err("等待飞控心跳后修改参数".into());
                 }
                 let system = self.telemetry.system_id.ok_or("未识别飞控")?;
+                if let Some(generation) = bench_generation {
+                    self.check_bench_session(generation)?;
+                    if self.telemetry.get("armed", now) != Some(0.0) || self.motor_test_until > now
+                    {
+                        return Err("等待点动结束、飞控上锁后再写入参数".into());
+                    }
+                    self.check_bench_param(&name, value)?;
+                }
                 let (record, packets) = self.params.start_set(&name, value, system, now)?;
                 self.enqueue_param_packets(packets, now)?;
                 self.log(
@@ -1255,8 +1289,152 @@ impl Engine {
                 )
                 .map(|id| json!({"request_id":id}))
             }
+            Intent::MotorTest {
+                generation,
+                side,
+                pwm,
+                duration_s,
+                allow_full_range,
+                confirmed,
+            } => {
+                if !confirmed {
+                    return Err("操作员尚未确认台架推进器测试".into());
+                }
+                self.check_bench_session(generation)?;
+                if !self.telemetry.connected(now) {
+                    return Err("等待飞控心跳后可执行台架测试".into());
+                }
+                if self.params.summary().pending_write.is_some() {
+                    return Err("请等待参数写入回读后再点动".into());
+                }
+                if !matches!(self.telemetry.get("mode", now), Some(0.0 | 4.0)) {
+                    return Err("台架点动仅限 MANUAL 或 HOLD 模式".into());
+                }
+                let (motor_seq, label) = match side.as_str() {
+                    "left" => (MOTOR_TEST_THROTTLE_LEFT, "左桨"),
+                    "right" => (MOTOR_TEST_THROTTLE_RIGHT, "右桨"),
+                    _ => return Err("推进器通道必须为 left 或 right".into()),
+                };
+                let (min_pwm, max_pwm) = if allow_full_range {
+                    (MOTOR_TEST_PWM_FULL_MIN, MOTOR_TEST_PWM_FULL_MAX)
+                } else {
+                    (MOTOR_TEST_PWM_SAFE_MIN, MOTOR_TEST_PWM_SAFE_MAX)
+                };
+                if !(min_pwm..=max_pwm).contains(&pwm) {
+                    return Err(format!(
+                        "PWM={pwm} 超出当前允许范围 [{min_pwm}, {max_pwm}] µs"
+                    ));
+                }
+                if !duration_s.is_finite()
+                    || !(0.1..=MOTOR_TEST_MAX_DURATION_S).contains(&duration_s)
+                {
+                    return Err(format!(
+                        "脉冲时长必须在 0.1 至 {MOTOR_TEST_MAX_DURATION_S:.1} s 之间"
+                    ));
+                }
+                self.create_flight(
+                    209,
+                    [motor_seq, 1.0, pwm as f32, duration_s, 1.0, 0.0, 0.0],
+                    &format!("台架测试 {label} {pwm}us {duration_s:.1}s"),
+                    None,
+                    now,
+                    false,
+                )
+                .map(|id| json!({"request_id":id}))
+            }
+            Intent::StopMotorTest => {
+                if !self.telemetry.connected(now) {
+                    return Err("未连接飞控".into());
+                }
+                let system = self.telemetry.system_id.ok_or("未识别飞控")?;
+                let mut partial = false;
+                self.queue.retain(|p| {
+                    if let Tag::Flight(id) = &p.tag
+                        && let Some(r) = self
+                            .flight
+                            .iter_mut()
+                            .find(|r| &r.id == id && r.command == 209)
+                    {
+                        r.state = "cancelled".into();
+                        partial |= p.offset > 0;
+                        return p.offset > 0;
+                    }
+                    true
+                });
+                for r in self
+                    .flight
+                    .iter_mut()
+                    .filter(|r| r.command == 209 && r.state == "sent")
+                {
+                    r.state = "cancelled".into();
+                }
+                // Rover has one shared motor test timer. A zero-time test while idle can arm the boat.
+                if !partial && now >= self.motor_test_until {
+                    return Ok(json!({"stop_queued":false}));
+                }
+                self.enqueue(
+                    wire::command_long(
+                        system,
+                        1,
+                        209,
+                        [MOTOR_TEST_THROTTLE_LEFT, 1.0, 1500.0, 0.0, 1.0, 0.0, 0.0],
+                        0,
+                    ),
+                    Tag::MotorStop,
+                    now,
+                    true,
+                )?;
+                self.log(
+                    now,
+                    "motor_test_stop",
+                    "local",
+                    None,
+                    None,
+                    None,
+                    json!({"system": system}),
+                );
+                Ok(json!({"stop_queued":true}))
+            }
         }
     }
+
+    fn check_bench_session(&self, generation: u64) -> Result<()> {
+        if generation != self.telemetry.generation {
+            return Err("飞控连接已变更，请重新确认台架状态".into());
+        }
+        if self.safety.emergency_latched || self.safety.outputs_unknown {
+            return Err("停止保护尚未解除，暂停台架操作".into());
+        }
+        Ok(())
+    }
+
+    fn check_bench_param(&self, name: &str, value: f64) -> Result<()> {
+        let current = |key: &str| {
+            self.params
+                .get(key)
+                .filter(|entry| entry.updated_ms >= self.last_link_loss)
+                .map(|entry| entry.value)
+                .ok_or_else(|| format!("请重新读取台架参数 {key}"))
+        };
+        current(name)?;
+        if let Some((channel @ ("SERVO1" | "SERVO3"), _)) = name.split_once('_') {
+            let proposed = |suffix: &str| {
+                let key = format!("{channel}_{suffix}");
+                if key == name {
+                    Ok(value)
+                } else {
+                    current(&key)
+                }
+            };
+            let (min, trim, max) = (proposed("MIN")?, proposed("TRIM")?, proposed("MAX")?);
+            if value.fract() != 0.0 || !(800.0 <= min && min < trim && trim < max && max <= 2200.0)
+            {
+                return Err("台架行程应满足 800 ≤ 下限 < 中位 < 上限 ≤ 2200 µs，且为整数".into());
+            }
+        }
+        Ok(())
+    }
+
     fn enqueue_param_packets(&mut self, packets: Vec<ParamPacket>, now: u64) -> Result<()> {
         for packet in packets {
             let tag = match packet.tag_kind {
@@ -1337,8 +1515,10 @@ impl Engine {
                 (24, 500000.0),
                 (30, 200000.0),
                 (33, 200000.0),
+                (36, 200000.0),
                 (42, 1000000.0),
                 (62, 1000000.0),
+                (65, 200000.0),
                 (74, 500000.0),
             ] {
                 let _ = self.enqueue(
@@ -1453,6 +1633,23 @@ impl Engine {
                     json!({"error":e}),
                 ),
                 _ => {}
+            }
+        } else if let WireMessage::Standard(MavMessage::STATUSTEXT(s)) = &message
+            && header.component_id == 1
+            && s.chunk_seq == 0
+            && let Ok(text) = s.text.to_str()
+        {
+            let clean = text.trim_end_matches('\0').trim();
+            if !clean.is_empty() {
+                self.log(
+                    now,
+                    "fcu_statustext",
+                    "rx",
+                    Some(header),
+                    None,
+                    None,
+                    json!({"severity": s.severity as u8, "text": clean}),
+                );
             }
         }
         if let WireMessage::Command(wire::commands::MavMessage::COMMAND_ACK(ack)) = &message
@@ -1723,6 +1920,8 @@ impl Engine {
         self.finish_ros_radio(now);
         self.transport = None;
         self.queue.clear();
+        self.last_link_loss = now;
+        self.motor_test_until = 0;
         self.decoder.clear();
         self.assembler.clear();
         self.full_stop_basis = None;
@@ -2007,6 +2206,10 @@ impl Engine {
             let Some(p) = self.queue.front_mut() else {
                 break;
             };
+            if p.tag == Tag::MotorStop && p.offset == 0 && now >= self.motor_test_until {
+                self.queue.pop_front();
+                continue;
+            }
             if now.saturating_sub(p.queued) > 1000 && p.offset > 0 {
                 self.lose_link(now, "部分 MAVLink 帧发送超时，退役传输会话");
                 break;
@@ -2063,6 +2266,7 @@ impl Engine {
     }
     fn sent(&mut self, p: Packet, now: u64) {
         match &p.tag {
+            Tag::MotorStop => self.motor_test_until = 0,
             Tag::Payload(id) => {
                 if let Some(r) = self.records.iter_mut().find(|r| r.id == *id) {
                     r.sent(now, &self.clock_id);
@@ -2071,8 +2275,16 @@ impl Engine {
             }
             Tag::Flight(id) => {
                 if let Some(r) = self.flight.iter_mut().find(|r| r.id == *id) {
+                    if r.command == 209
+                        && let WireMessage::Command(wire::commands::MavMessage::COMMAND_LONG(c)) =
+                            &p.message
+                    {
+                        self.motor_test_until = now + (c.param4 * 1000.0).ceil() as u64;
+                    }
                     r.sent_ms = Some(now);
-                    r.state = "sent".into();
+                    if r.state != "cancelled" {
+                        r.state = "sent".into();
+                    }
                     r.baseline_seq = r
                         .desired_field
                         .as_ref()
@@ -2332,5 +2544,38 @@ impl Station {
             .map_err(|e| e.to_string())?;
         rx.recv_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string())?
+    }
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+
+    #[test]
+    fn stop_drops_unsent_pulse_without_starting_a_zero_duration_test() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = Engine::new(dir.path());
+        e.telemetry.system_id = Some(1);
+        e.telemetry.heartbeat_ms = Some(100);
+        e.telemetry.put("mode", 4.0, 100, 1);
+        e.intent(
+            Intent::MotorTest {
+                generation: e.telemetry.generation,
+                side: "right".into(),
+                pwm: 1550,
+                duration_s: 1.0,
+                allow_full_range: false,
+                confirmed: true,
+            },
+            100,
+        )
+        .unwrap();
+        assert_eq!(e.queue.len(), 1);
+        assert_eq!(
+            e.intent(Intent::StopMotorTest, 101).unwrap()["stop_queued"],
+            false
+        );
+        assert_eq!(e.flight[0].state, "cancelled");
+        assert!(e.queue.is_empty());
     }
 }

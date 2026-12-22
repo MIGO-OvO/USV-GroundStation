@@ -285,6 +285,7 @@ fn engine_allows_waterborne_param_set_while_armed_and_handles_link_loss() {
         engine
             .intent(
                 Intent::SetParam {
+                    bench_generation: None,
                     name: "LOIT_USV_MODE".into(),
                     value: 0.0,
                     confirmed: false,
@@ -298,6 +299,7 @@ fn engine_allows_waterborne_param_set_while_armed_and_handles_link_loss() {
     let res = engine
         .intent(
             Intent::SetParam {
+                bench_generation: None,
                 name: "LOIT_USV_MODE".into(),
                 value: 0.0,
                 confirmed: true,
@@ -319,6 +321,7 @@ fn engine_allows_waterborne_param_set_while_armed_and_handles_link_loss() {
     engine
         .intent(
             Intent::SetParam {
+                bench_generation: None,
                 name: "LOIT_USV_MODE".into(),
                 value: 0.0,
                 confirmed: true,
@@ -341,4 +344,52 @@ fn engine_allows_waterborne_param_set_while_armed_and_handles_link_loss() {
     assert!(!snap.params.stale);
     assert_eq!(snap.params.quick[0].value, 0.0);
     assert_eq!(snap.params.recent_writes[0].state, "confirmed");
+}
+
+#[test]
+fn bench_writes_recheck_live_travel_arming_and_connection_at_confirmation() {
+    let dir = tempdir().unwrap();
+    let mut engine = Engine::new(dir.path());
+    engine.ingest(header(1, 1), heartbeat(1, false), 100);
+    let generation = engine.telemetry.generation;
+    let write = |generation, value| Intent::SetParam {
+        bench_generation: Some(generation),
+        name: "SERVO3_MAX".into(),
+        value,
+        confirmed: true,
+    };
+    let param = |name: &str, value| {
+        param_value(
+            name,
+            value,
+            MavParamType::MAV_PARAM_TYPE_INT16,
+            u16::MAX,
+            50,
+        )
+    };
+    for (name, value) in [
+        ("SERVO3_MIN", 1000.0),
+        ("SERVO3_TRIM", 1520.0),
+        ("SERVO3_MAX", 2000.0),
+    ] {
+        engine.ingest(header(1, 1), param(name, value), 110);
+    }
+    for invalid in [1520.0, 1750.5, 2201.0] {
+        assert!(engine.intent(write(generation, invalid), 120).is_err());
+    }
+    engine.ingest(header(1, 1), heartbeat(1, true), 130);
+    assert!(engine.intent(write(generation, 1873.0), 140).is_err());
+    engine.ingest(header(1, 1), heartbeat(1, false), 150);
+    engine.intent(write(generation, 1873.0), 160).unwrap();
+    engine.ingest(header(1, 1), param("SERVO3_MAX", 1873.0), 170);
+    assert_eq!(
+        engine.snapshot(180).params.recent_writes[0].state,
+        "confirmed"
+    );
+    engine.lose_link(190, "test");
+    engine.ingest(header(1, 1), heartbeat(1, false), 200);
+    assert!(engine.intent(write(generation, 1800.0), 210).is_err());
+    let next = engine.telemetry.generation;
+    engine.ingest(header(1, 1), param("SERVO3_MAX", 1873.0), 220);
+    assert!(engine.intent(write(next, 1800.0), 230).is_err());
 }

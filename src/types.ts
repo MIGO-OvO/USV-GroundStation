@@ -289,8 +289,24 @@ export type Intent =
   | { type: "stop_mission"; confirmed: boolean }
   | { type: "sync_params" }
   | { type: "read_params"; names: string[] }
-  | { type: "set_param"; name: string; value: number; confirmed: boolean }
-  | { type: "set_speed"; speed_mps: number; confirmed: boolean };
+  | {
+      type: "set_param";
+      bench_generation?: number;
+      name: string;
+      value: number;
+      confirmed: boolean;
+    }
+  | { type: "set_speed"; speed_mps: number; confirmed: boolean }
+  | {
+      type: "motor_test";
+      generation: number;
+      side: "left" | "right";
+      pwm: number;
+      duration_s: number;
+      allow_full_range?: boolean;
+      confirmed: boolean;
+    }
+  | { type: "stop_motor_test" };
 export interface Preferences {
   rosUrl: string;
   mapStyle: string;

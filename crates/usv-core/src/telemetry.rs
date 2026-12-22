@@ -239,6 +239,12 @@ impl Telemetry {
                     now,
                     h.component_id,
                 );
+                self.put(
+                    "yawspeed",
+                    (b.yawspeed as f64).to_degrees(),
+                    now,
+                    h.component_id,
+                );
             }
             MavMessage::SYS_STATUS(b) => {
                 if b.voltage_battery != u16::MAX {
@@ -269,6 +275,31 @@ impl Telemetry {
             MavMessage::VFR_HUD(b) => {
                 self.put("speed", b.groundspeed as f64, now, h.component_id);
                 self.put("heading", b.heading as f64, now, h.component_id);
+                self.put("throttle", b.throttle as f64, now, h.component_id);
+            }
+            MavMessage::SERVO_OUTPUT_RAW(b) if b.port == 0 => {
+                for (name, raw) in [
+                    ("servo1_raw", b.servo1_raw),
+                    ("servo2_raw", b.servo2_raw),
+                    ("servo3_raw", b.servo3_raw),
+                    ("servo4_raw", b.servo4_raw),
+                ] {
+                    if raw > 0 && raw != u16::MAX {
+                        self.put(name, raw as f64, now, h.component_id);
+                    }
+                }
+            }
+            MavMessage::RC_CHANNELS(b) => {
+                for (name, raw) in [
+                    ("rc1_raw", b.chan1_raw),
+                    ("rc2_raw", b.chan2_raw),
+                    ("rc3_raw", b.chan3_raw),
+                    ("rc4_raw", b.chan4_raw),
+                ] {
+                    if raw > 0 && raw != u16::MAX {
+                        self.put(name, raw as f64, now, h.component_id);
+                    }
+                }
             }
             MavMessage::STATUSTEXT(b) if b.chunk_seq == 0 => {
                 if let Ok(text) = b.text.to_str() {
