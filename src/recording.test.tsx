@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { emptySnapshot } from "./backend";
-import type { Intent, Snapshot } from "./types";
+import type { Intent, RequestRecord, Snapshot } from "./types";
 import { prepareRecording, recordingName } from "./recording";
 import { parseMission } from "./format";
 import { setRosTransport } from "./rosAccess";
@@ -91,6 +91,39 @@ it("prepares the name over the selected radio link before sending the original p
       }),
     }),
   );
+});
+
+it("replaces the pending toast only for the submitted request and keeps the reason on the sampling page", async () => {
+  mock.send.mockResolvedValue({ request_id: "75/4" });
+  const view = render(<App />);
+  fireEvent.click(screen.getByRole("button", { name: "采样" }));
+  enterSampleName();
+  const pending = await screen.findByText(/等待设备回执/);
+  const identity = {
+    session: 75, request: 4, command: 31010, sender_system: 254, sender_component: 190, seq: 1,
+  };
+  const failure: RequestRecord = {
+    ...identity, id: "75/4", target_system: 1, params: [123456, 0],
+    clock_id: mock.snapshot.clock_id, generation: mock.snapshot.telemetry.generation,
+    created_unix_ms: 1000, created_ms: 0, last_send_ms: 0, attempts: 1,
+    retry_allowed: false, retired: true, observed_running: false, end_status_seq: 1,
+    state: "failed", receipt: true, timeline: [], stop_targets: [], cleanup_failed: false,
+    event: {
+      ...identity, v: 1, tcp_session: 1, phase: "terminal", outcome: "failed",
+      reason: "pump manual mode enabled: disable pump manual mode",
+      attempt_id: "attempt-4", preflight_phase: "", cleanup_failed: false,
+    },
+  };
+  mock.snapshot.requests = [{ ...failure, id: "75/3", request: 3, event: null }];
+  view.rerender(<App />);
+  expect(pending).toHaveTextContent("等待设备回执");
+  mock.snapshot.requests = [failure];
+  view.rerender(<App />);
+  expect(screen.queryByText(/等待设备回执/)).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("设置 → 手动泵控");
+  fireEvent.click(screen.getByRole("button", { name: "关闭反馈" }));
+  expect(screen.getByText(/设置 → 手动泵控/)).toBeInTheDocument();
+  expect(mock.send).toHaveBeenCalledTimes(1);
 });
 
 it("keeps START unsent after name preparation fails", async () => {

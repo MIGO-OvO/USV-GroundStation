@@ -179,8 +179,10 @@ it("submits one point-sample intent without requiring GPS in the UI", () => {
   s.telemetry.system_id = 1;
   s.actions.find((a) => a.command === 31010)!.allowed = true;
   const send = vi.fn();
-  render(<PayloadControls s={s} send={send} />);
+  render(<PayloadControls s={s} send={send} manualEnabled />);
+  expect(screen.getByText(/手动泵控已开启/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "点采样" }));
+  expect(send.mock.calls[0][1]).toContain("确认停泵后自动退出手动模式");
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0]).toEqual({
     type: "payload",

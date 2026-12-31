@@ -204,6 +204,28 @@ export function requestLabel(r: RequestRecord) {
     ? "走航采集中"
     : stateText[r.state];
 }
+export function requestReason(r: RequestRecord): string {
+  if (!["failed", "unknown", "cancelled"].includes(r.state)) return "";
+  const reason = r.event?.reason?.trim() || "";
+  if (reason.startsWith("Manual pump stop could not be confirmed"))
+    return "未收到停泵确认，已保留手动模式。请执行全泵停止并核对设备状态。";
+  if (r.cleanup_failed)
+    return `设备输出未确认停止，请立即核查。${reason}`;
+  if (/pump manual mode (is )?enabled/i.test(reason))
+    return "船端仍处于手动模式。请在「设置 → 手动泵控」确认停泵并退出手动模式。";
+  if (reason === "spectrometer_not_ready")
+    return "分光信号或基线未就绪，请检查分光采集和基线。";
+  if (reason === "command_lane_busy") return "船端正在处理其他指令。";
+  if (reason === "transport_session_lost") return "数传连接已中断，请重新读取设备状态。";
+  if (reason.startsWith("Invalid automation configuration"))
+    return "采样配置无效，请检查采样步骤和泵参数。";
+  if (r.state === "unknown" && !reason) return "请重读载荷状态，确认设备是否已执行。";
+  return reason;
+}
+export function requestFeedback(r: RequestRecord) {
+  const reason = requestReason(r);
+  return `${commands[r.command] ?? `命令 ${r.command}`}：${requestLabel(r)}${reason ? ` · ${reason}` : ""}`;
+}
 export const DEFAULT_NOMINAL_FULL_SPEED_MPS = 1.2;
 export const MIN_MISSION_SPEED_MPS = 0.05;
 export const MAX_MISSION_SPEED_MPS = 20.0;

@@ -985,9 +985,7 @@ small {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   font-weight: 500;
 }
 .cockpit-alert-strip .text-button {
@@ -1312,6 +1310,12 @@ small {
 }
 .request-summary small {
   font-size: 11px;
+}
+.request-reason {
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 .state {
   display: inline-flex;

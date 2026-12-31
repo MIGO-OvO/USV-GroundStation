@@ -18,7 +18,7 @@ import {
   number,
   time,
 } from "./format";
-import { useRos } from "./backend";
+import { object, unpack, useRos } from "./backend";
 import SamplingConfiguration, {
   type useSamplingConfig,
 } from "./SamplingConfiguration";
@@ -208,10 +208,15 @@ function SignalPlot({
   );
 }
 
+export function surveyConfirmation(systemId: number | null) {
+  return `对无人船 ${systemId} 启动连续走航采样（31015）。若手动泵控已开启，船端会先停止全部泵，确认停泵后自动退出手动模式。原地准备期间无需 GPS，必要时自动启动分光并用 10 秒稳定信号设基线。准备完成后等待 GPS 有效，自动设置 HOME 并切换到 AUTO 起航。任务结束后原地收尾，再切换到 RTL 返航。`;
+}
+
 export function PayloadControls({
   s,
   send,
   compact = false,
+  manualEnabled = false,
   missionKind,
   modeTab: controlledModeTab,
   onModeTabChange,
@@ -221,6 +226,7 @@ export function PayloadControls({
   s: Snapshot;
   send: SendIntent;
   compact?: boolean;
+  manualEnabled?: boolean;
   missionKind?: MissionKind;
   modeTab?: "survey" | "point";
   onModeTabChange?: (tab: "survey" | "point") => void;
@@ -262,13 +268,13 @@ export function PayloadControls({
 
   function actionConfirmation(c: number) {
     if (c === 31015) {
-      return `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（预准备阶段不检查 GPS；必要时自动启动分光并以稳定 10 秒信号设基线），预准备完成后检查 GPS 并自动设 HOME、切 AUTO 起航（若 GPS 尚无效则暂停等待 GPS 就绪）；任务完成并完成原地收尾后自动 RTL 返航。`;
+      return surveyConfirmation(s.telemetry.system_id);
     }
     if (c === 31014) {
       return `对无人船 ${s.telemetry.system_id} 执行归零校准（参与轴：${formatCalibrationAxes(calibrationAxes)}）。`;
     }
     if (c === 31010) {
-      return `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。`;
+      return `对无人船 ${s.telemetry.system_id} 执行${commands[c]}。若手动泵控已开启，船端会先停止全部泵，确认停泵后自动退出手动模式，再开始准备。`;
     }
     return undefined;
   }
@@ -481,6 +487,11 @@ export function PayloadControls({
           </div>
         </div>
 
+        {manualEnabled && !surveyRunning && !pointRunning && (
+          <p className="payload-mode-notice" role="status">
+            手动泵控已开启。启动采样时，船端会先停泵，确认后自动退出手动模式。
+          </p>
+        )}
         {modeTab === "survey" ? (
           <div
             className="payload-mode-body"
@@ -661,6 +672,7 @@ export default function PayloadWorkspace({
             <PayloadControls
               s={s}
               send={send}
+              manualEnabled={s.payload_online && object(unpack(pumps.data)).enabled === true}
               missionKind={missionKind}
               calibrationAxes={preferences.calibrationAxes}
               onCalibrationAxesChange={onCalibrationAxesChange}

@@ -3,7 +3,7 @@ import { recordingName } from "./recording";
 import { AlertTriangle, X, Check, Circle } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Snapshot, RequestRecord } from "./types";
-import { commands, field, number, requestLabel, time } from "./format";
+import { commands, field, number, requestLabel, requestReason, time } from "./format";
 
 export function Empty({
   title,
@@ -174,6 +174,7 @@ export function RequestSummary({
   onOpen: (id: string) => void;
 }) {
   if (!record) return <p className="muted compact">尚无载荷请求</p>;
+  const reason = requestReason(record);
   return (
     <button className="request-summary" onClick={() => onOpen(record.id)}>
       <span>
@@ -181,6 +182,7 @@ export function RequestSummary({
         <small>
           {time(record.created_unix_ms)} · {record.session}/{record.request}
         </small>
+        {reason && <span className="request-reason">{reason}</span>}
       </span>
       <span className={`state ${record.state}`}>{requestLabel(record)}</span>
     </button>

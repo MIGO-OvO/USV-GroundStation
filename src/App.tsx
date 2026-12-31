@@ -35,7 +35,6 @@ import {
   SPEED_RATIO_PRESETS,
   activeTaskRequest,
   surveyFinish,
-  commands,
   effectiveMissionKind,
   encodeCalibrationAxesMask,
   field,
@@ -44,7 +43,7 @@ import {
   modes,
   normalizeCalibrationAxes,
   preflightPhaseNames,
-  requestLabel,
+  requestFeedback,
   statuses,
   number,
   ratioFromSpeed,
@@ -58,6 +57,7 @@ import MapView from "./MapView";
 import Planner from "./Planner";
 import PayloadWorkspace, {
   PayloadControls,
+  surveyConfirmation,
   type SignalPoint,
 } from "./PayloadWorkspace";
 import Diagnostics from "./Diagnostics";
@@ -293,7 +293,7 @@ function Cockpit({
     : abnormalReq
       ? {
           key: `req:${abnormalReq.id}:${abnormalReq.state}`,
-          text: `${commands[abnormalReq.command] ?? `命令 ${abnormalReq.command}`}：${requestLabel(abnormalReq)}`,
+          text: requestFeedback(abnormalReq),
           requestId: abnormalReq.id,
           tone: "danger" as const,
         }
@@ -629,7 +629,7 @@ function Cockpit({
                               param2: 0,
                               confirmed: true,
                             },
-                            `对无人船 ${s.telemetry.system_id} 启动连续走航采样（31015）。将先在原地完成预准备（预准备阶段不检查 GPS；必要时自动启动分光并以稳定 10 秒信号设基线），预准备完成后检查 GPS 并自动设 HOME、切 AUTO 起航（若 GPS 尚无效则暂停等待 GPS 就绪）；任务完成并完成原地收尾后自动 RTL 返航。`,
+                            surveyConfirmation(s.telemetry.system_id),
                           )
                         }
                       >
@@ -958,9 +958,11 @@ export default function App() {
   const [draft, setDraft] = useState<MissionDraft>(loadDraft);
   const [selectedRequest, setSelectedRequest] = useState("");
   const [locationError, setLocationError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(
-    null,
-  );
+  const [notice, setNotice] = useState<{
+    text: string;
+    error: boolean;
+    requestId?: string;
+  } | null>(null);
   const [confirmation, setConfirmation] = useState<{
     text: string;
     intent: Intent;
@@ -972,6 +974,7 @@ export default function App() {
     submissionGeneration.current += 1;
     setConfirmation(null);
     setBusy(false);
+    setNotice((current) => current?.requestId ? null : current);
   }, [s.link, s.telemetry.system_id, s.telemetry.generation, s.clock_id]);
   const series = useSignals(s);
   useEffect(() => {
@@ -979,15 +982,24 @@ export default function App() {
     localStorage.setItem("usv.preferences", JSON.stringify(preferences));
   }, [preferences]);
   const [noticeSeconds, setNoticeSeconds] = useState(5);
-  const notify = useCallback((text: string, isError = false) => {
-    setNoticeSeconds(5);
-    setNotice({ text, error: isError });
+  const notify = useCallback((text: string, isError = false, requestId?: string) => {
+    setNotice({ text, error: isError, requestId });
   }, []);
+  const reply = notice?.requestId
+    ? s.requests.find((r) =>
+        r.id === notice.requestId && r.clock_id === s.clock_id &&
+        r.generation === s.telemetry.generation && r.target_system === s.telemetry.system_id &&
+        r.state !== "sent" && r.state !== "created")
+    : undefined;
+  const noticeError = reply
+    ? ["failed", "unknown", "cancelled"].includes(reply.state)
+    : notice?.error;
   useEffect(() => {
     if (error) notify(error, true);
   }, [error, notify]);
   useEffect(() => {
     if (!notice) return;
+    setNoticeSeconds(5);
     const deadline = Date.now() + 5000;
     const interval = window.setInterval(() => {
       setNoticeSeconds(Math.max(1, Math.ceil((deadline - Date.now()) / 1000)));
@@ -999,7 +1011,7 @@ export default function App() {
       window.clearInterval(interval);
       window.clearTimeout(timeout);
     };
-  }, [notice]);
+  }, [notice, reply?.state]);
   useEffect(() => {
     if (native)
       void call("map_set_offline", { offline: preferences.offline }).catch(
@@ -1053,6 +1065,9 @@ export default function App() {
                           : "没有待停的台架脉冲，请核实实际输出"
                         : "操作已提交，等待设备回执",
         failures.length > 0,
+        !failures.length && intent.type === "payload" && typeof result.request_id === "string"
+          ? result.request_id
+          : undefined,
       );
     } catch (e) {
       if (generation === submissionGeneration.current) notify(String(e), true);
@@ -1324,12 +1339,12 @@ export default function App() {
         </span>
       </footer>
       {notice && (
-        <div className={`toast${notice.error ? " toast-error" : ""}`}>
+        <div className={`toast${noticeError ? " toast-error" : ""}`}>
           <span
             className="toast-message"
-            role={notice.error ? "alert" : "status"}
+            role={noticeError ? "alert" : "status"}
           >
-            {notice.text}
+            {reply ? requestFeedback(reply) : notice.text}
           </span>
           <span className="toast-time" aria-hidden="true">
             {noticeSeconds} s
